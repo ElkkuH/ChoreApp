@@ -1,0 +1,1029 @@
+import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { View, Text, StyleSheet, ScrollView, Animated, Image, TouchableOpacity, ImageBackground, Dimensions, Modal, TextInput, TouchableWithoutFeedback, RefreshControl } from 'react-native';
+import { useTheme } from '../../context/ThemeContext';
+import { useApp } from '../../context/AppContext';
+import { supabase } from '../../config/supabase';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { colors } from '../../theme';
+import { FAB } from 'react-native-paper';
+import AddChoreModal from '../../components/AddChoreModal';
+import { useNavigation } from '@react-navigation/native';
+import Svg, { Circle } from 'react-native-svg';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+interface ChorespaceUser {
+  id: string;
+  email: string;
+  user_id: string;
+  first_name: string;
+  last_name: string;
+  chores_done?: number;
+}
+
+const HomeScreen = () => {
+  const { chorespaceId, chores: allChores, fetchAllChores, userId } = useApp();
+  const [users, setUsers] = useState<ChorespaceUser[]>([]);
+  const theme = useTheme();
+  const ghostAnimation = useRef(new Animated.Value(0)).current;
+  const scaleAnimation = useRef(new Animated.Value(1)).current;
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menuAnimation = useRef(new Animated.Value(0)).current;
+  const messyAnimation = useRef(new Animated.Value(0)).current;
+
+  const screenWidth = Dimensions.get('window').width;
+  const screenHeight = Dimensions.get('window').height;
+  const TOP_HEIGHT = screenHeight * 0.4;
+  const BOTTOM_HEIGHT = screenHeight - TOP_HEIGHT;
+
+  const navigation = useNavigation();
+
+  const [refreshing, setRefreshing] = useState(false);
+
+  const dateRanges = [
+    { label: 'Today', value: 'today' },
+    { label: 'Last 7 days', value: 'week' },
+    { label: 'Last 30 days', value: 'month' },
+  ];
+
+  const [selectedRange, setSelectedRange] = useState<'today' | 'week' | 'month'>('today');
+
+  // Dropdown state for date filter
+  const [showDateDropdown, setShowDateDropdown] = useState(false);
+
+  const getDateRange = (range: 'today' | 'yesterday' | 'week' | 'month') => {
+    const now = new Date();
+    let start: Date, end: Date;
+    switch (range) {
+      case 'today':
+        start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        break;
+      case 'week':
+        start = new Date(now);
+        start.setDate(now.getDate() - 6); // last 7 days includes today
+        start.setHours(0, 0, 0, 0);
+        end = new Date(now);
+        end.setHours(23, 59, 59, 999);
+        break;
+      case 'month':
+        start = new Date(now);
+        start.setDate(now.getDate() - 29); // last 30 days includes today
+        start.setHours(0, 0, 0, 0);
+        end = new Date(now);
+        end.setHours(23, 59, 59, 999);
+        break;
+      default:
+        start = now;
+        end = now;
+    }
+    return { start, end };
+  };
+
+  const { start: filterStart, end: filterEnd } = useMemo(() => getDateRange(selectedRange), [selectedRange]);
+
+  // Calculate cleanliness based on completed chores in the last week
+  const calculateCleanliness = () => {
+    const oneWeekAgo = new Date();
+    oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+
+    // Get completed chores from the last week
+    const recentCompletedChores = allChores.filter(chore => 
+      chore.status === 'completed' && 
+      new Date(chore.created_at) >= oneWeekAgo
+    );
+
+    // Calculate total effort points
+    const totalEffort = recentCompletedChores.reduce(
+      (sum, chore) => sum + (chore.effort || 1),
+      0
+    );
+
+    // Calculate cleanliness based on effort points
+    // Assuming 100 effort points per week is "clean" (100%)
+    const maxEffortPerWeek = 100;
+    const cleanliness = Math.min(Math.round((totalEffort / maxEffortPerWeek) * 100), 100);
+
+    console.log('Cleanliness calculation:', {
+      recentCompletedChores: recentCompletedChores.length,
+      totalEffort,
+      cleanliness
+    });
+
+    return cleanliness;
+  };
+
+  // Cleanliness value (0-100)
+  const [cleanliness, setCleanliness] = useState(calculateCleanliness());
+
+  // Update cleanliness when chores change
+  useEffect(() => {
+    setCleanliness(calculateCleanliness());
+  }, [allChores]);
+
+  // Popup state
+  const [showPopup, setShowPopup] = useState(false);
+  const [popupMessage, setPopupMessage] = useState('');
+  const popupOpacity = useRef(new Animated.Value(0)).current;
+
+  const [barWidth, setBarWidth] = useState(0);
+  const circleSize = 30;
+
+  const [isAddChoreModalVisible, setIsAddChoreModalVisible] = useState(false);
+  const [newChoreTitle, setNewChoreTitle] = useState('');
+  const [newChoreDescription, setNewChoreDescription] = useState('');
+
+  // Popup for user effort
+  const [userPopup, setUserPopup] = useState<{ userId: string; visible: boolean; x: number; y: number } | null>(null);
+  const popupTimer = useRef<NodeJS.Timeout | null>(null);
+
+  // Helper to get completed chores and effort for a user in the current filter
+  const getUserEffortStats = (userId: string) => {
+    const userCompletedChores = allChores.filter(
+      chore =>
+        chore.assigned_to === userId &&
+        chore.status === 'completed' &&
+        chore.completed_at &&
+        new Date(chore.completed_at) >= filterStart &&
+        new Date(chore.completed_at) < filterEnd
+    );
+    const totalEffort = userCompletedChores.reduce((sum, chore) => sum + (chore.effort || 1), 0);
+    return { count: userCompletedChores.length, totalEffort };
+  };
+
+  // Handler for avatar press
+  const handleAvatarPress = (userId: string, event: any) => {
+    // Get touch position for popup placement
+    const { pageX, pageY } = event.nativeEvent;
+    setUserPopup({ userId, visible: true, x: pageX, y: pageY });
+    if (popupTimer.current) clearTimeout(popupTimer.current);
+    popupTimer.current = setTimeout(() => {
+      setUserPopup(null);
+    }, 2000);
+  };
+
+  useEffect(() => {
+    if (chorespaceId) {
+      // Fetch all chores for the chorespace to ensure correct level calculations
+      fetchAllChores(chorespaceId);
+    }
+  }, [chorespaceId]);
+
+  useEffect(() => {
+    const fetchUsers = async () => {
+      if (!chorespaceId) return;
+
+      try {
+        const { data: members, error } = await supabase
+          .from('chorespace_members')
+          .select('*')
+          .eq('chorespace_id', chorespaceId);
+
+        if (error) throw error;
+
+        const formattedUsers: ChorespaceUser[] = members.map(member => ({
+          id: member.user_id,
+          email: member.email,
+          user_id: member.user_id,
+          first_name: member.first_name,
+          last_name: '', // We don't need this anymore
+          chores_done: 20 // Placeholder
+        }));
+
+        setUsers(formattedUsers);
+      } catch (error) {
+        console.error('Error fetching users:', error);
+      }
+    };
+
+    fetchUsers();
+  }, [chorespaceId]);
+
+  useEffect(() => {
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(messyAnimation, {
+          toValue: 1,
+          duration: 2000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(messyAnimation, {
+          toValue: 0,
+          duration: 2000,
+          useNativeDriver: true,
+        }),
+      ])
+    ).start();
+
+    return () => {
+      messyAnimation.stopAnimation();
+    };
+  }, []);
+
+  useEffect(() => {
+    // Determine message based on cleanliness
+    let message = '';
+    if (cleanliness < 25) message = 'What a mess! ';
+    else if (cleanliness < 50) message = 'Could use a clean up...';
+    else if (cleanliness < 75) message = 'Getting there!';
+    else message = 'Looking tidy!';
+    setPopupMessage(message);
+    setShowPopup(true);
+    popupOpacity.setValue(0);
+    Animated.timing(popupOpacity, {
+      toValue: 1,
+      duration: 400,
+      useNativeDriver: true,
+    }).start();
+    const timer = setTimeout(() => {
+      Animated.timing(popupOpacity, {
+        toValue: 0,
+        duration: 400,
+        useNativeDriver: true,
+      }).start(() => setShowPopup(false));
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, []); // Only on mount
+
+  const getInitials = (firstName: string) => {
+    return firstName.charAt(0).toUpperCase();
+  };
+
+  const getFullName = (firstName: string) => {
+    return firstName;
+  };
+
+  const onPressIn = () => {
+    Animated.spring(scaleAnimation, {
+      toValue: 0.9,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const onPressOut = () => {
+    Animated.spring(scaleAnimation, {
+      toValue: 1,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const handleAddPress = () => {
+    setIsMenuOpen(!isMenuOpen);
+    Animated.spring(menuAnimation, {
+      toValue: isMenuOpen ? 0 : 1,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const handleAICamera = () => {
+    // TODO: Implement AI camera functionality
+    setIsMenuOpen(false);
+  };
+
+  const handleAddTask = () => {
+    setIsMenuOpen(false);
+    setIsAddChoreModalVisible(true);
+  };
+
+  const handleChoreAdded = () => {
+    // Refresh chores when a new chore is added
+    if (chorespaceId) {
+      fetchAllChores(chorespaceId);
+    }
+  };
+
+  const calculateUserLevel = (userId: string) => {
+    // Get all completed chores for this specific user in the selected date range
+    const userCompletedChores = allChores.filter(
+      chore =>
+        chore.assigned_to === userId &&
+        chore.status === 'completed' &&
+        chore.completed_at &&
+        new Date(chore.completed_at) >= filterStart &&
+        new Date(chore.completed_at) < filterEnd
+    );
+
+    // Calculate total effort points for this user only
+    const totalEffort = userCompletedChores.reduce(
+      (sum, chore) => sum + (chore.effort || 1), 
+      0
+    );
+
+    console.log(`User ${userId} level calculation:`, {
+      totalChores: allChores.length,
+      userCompletedChores: userCompletedChores.length,
+      totalEffort,
+      completedChores: userCompletedChores.map(c => ({ id: c.id, effort: c.effort }))
+    });
+
+    // Level calculation:
+    // Level 1: 0-10 points
+    // Level 2: 11-30 points
+    // Level 3: 31-60 points
+    // Level 4: 61-100 points
+    // Level 5: 101+ points
+    let level, progress;
+    if (totalEffort <= 10) {
+      level = 1;
+      progress = (totalEffort / 10) * 100;
+    } else if (totalEffort <= 30) {
+      level = 2;
+      progress = ((totalEffort - 10) / 20) * 100;
+    } else if (totalEffort <= 60) {
+      level = 3;
+      progress = ((totalEffort - 30) / 30) * 100;
+    } else if (totalEffort <= 100) {
+      level = 4;
+      progress = ((totalEffort - 60) / 40) * 100;
+    } else {
+      level = 5;
+      progress = 100;
+    }
+
+    console.log(`User ${userId} final level:`, { level, progress, totalEffort });
+    return { level, progress };
+  };
+
+  const getLevelColor = (level: number) => {
+    switch (level) {
+      case 1:
+        return '#3498db'; // Blue
+      case 2:
+        return '#9b59b6'; // Purple
+      case 3:
+        return '#f1c40f'; // Yellow
+      case 4:
+        return '#e67e22'; // Orange
+      case 5:
+        return '#e74c3c'; // Red
+      default:
+        return '#3498db';
+    }
+  };
+
+  // Suppress TS error for custom navigation event
+  // @ts-expect-error: 'addTask' is a custom event
+  const unsubscribe = navigation.addListener('addTask', () => {
+    setIsAddChoreModalVisible(true);
+  });
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try {
+      if (chorespaceId) {
+        await fetchAllChores(chorespaceId);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // Memoized user level data for rendering
+  const userLevelData = useMemo(() => {
+    return users.map(user => {
+      const { level, progress } = calculateUserLevel(user.id);
+      return { ...user, level, progress };
+    });
+  }, [users, allChores, selectedRange]);
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* Background layers */}
+      <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 250, backgroundColor: colors.secondary.main, zIndex: 0 }} />
+      <View style={{ position: 'absolute', top: 250, left: 0, right: 0, bottom: 0, backgroundColor: colors.primary.light, zIndex: 0 }} />
+      <SafeAreaView style={{ flex: 1, backgroundColor: 'transparent' }}>
+        {/* Popup message */}
+        {showPopup && (
+          <Animated.View style={{
+            position: 'absolute',
+            top: 30,
+            left: 0,
+            right: 0,
+            alignItems: 'center',
+            zIndex: 100,
+            opacity: popupOpacity,
+          }}>
+            <Text style={{
+              fontFamily: 'Outfit-Bold',
+              fontSize: 18,
+              paddingHorizontal: 24,
+              paddingVertical: 10,
+              borderRadius: 18,
+              borderWidth: 2,
+              borderColor: '#fff',
+              backgroundColor: 'rgba(255,255,255,0.95)',
+              color: '#ba5a31',
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.12,
+              shadowRadius: 4,
+              elevation: 6,
+              textAlign: 'center',
+              overflow: 'hidden',
+            }}>
+              {cleanliness < 25 ? 'What a mess! ' :
+               cleanliness < 50 ? 'Could use a clean up...' :
+               cleanliness < 75 ? 'Getting there!' :
+               'Looking tidy!'}
+            </Text>
+          </Animated.View>
+        )}
+
+        <ScrollView
+          contentContainerStyle={{ paddingTop: 0, paddingBottom: 120 }}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          }
+        >
+          {/* Top section: background, ghost, kitchen sink */}
+          <View style={{ width: '100%', height: 250, backgroundColor: colors.secondary.main, position: 'relative', zIndex: 1 }}>
+            <Animated.Image 
+              source={require('../../assets/pngs/messy.png')} 
+              style={{ 
+                position: 'absolute', 
+                top: 60, 
+                right: 30, 
+                width: 90,
+                height: 90,
+                transform: [{
+                  translateY: messyAnimation.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, -8]
+                  })
+                }]
+              }} 
+              resizeMode="contain" 
+            />
+            <Image source={require('../../assets/pngs/kitchen_sink.png')} style={{ position: 'absolute', bottom: -40, left: 40, width: 150, height: 150 }} resizeMode="contain" />
+          </View>
+          {/* Bottom section: progress bar and user cards */}
+          <View style={{ width: '100%', backgroundColor: colors.primary.light, alignItems: 'center', flex: 1, paddingTop: 40, position: 'relative' }}>
+            {/* Progress bar section with label tab above */}
+            {false && (
+              <>
+                <View style={{
+                  marginBottom: 0,
+                  backgroundColor: 'hsla(15, 58%, 46%, 0.3)',
+                  borderTopLeftRadius: 16,
+                  borderTopRightRadius: 16,
+                  borderBottomLeftRadius: 0,
+                  borderBottomRightRadius: 0,
+                  paddingHorizontal: 22,
+                  paddingVertical: 7,
+                  alignItems: 'center',
+                  zIndex: 10,
+                }}>
+                  <Text style={{
+                    fontFamily: 'Outfit-Bold',
+                    fontSize: 10,
+                    color: 'rgb(145 79 50)',
+                    textTransform: 'uppercase',
+                    letterSpacing: 0.5,
+                  }}>House Condition</Text>
+                </View>
+                {/* Progress bar container */}
+                <View style={{
+                  marginHorizontal: 18,
+                  marginTop: 0,
+                  marginBottom: 36,
+                  borderRadius: 22,
+                  backgroundColor: 'hsla(15, 58%, 46%, 0.3)',
+                  padding: 16,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  width: '95%',
+                  alignSelf: 'center',
+                  position: 'relative',
+                }}>
+                  <Text style={{ fontFamily: 'Outfit-Bold', fontSize: 14, color: '#fff', marginRight: 12 }}>Dirty</Text>
+                  <View style={{ flex: 1, alignItems: 'center', position: 'relative', height: 28, alignSelf: 'stretch' }}>
+                    <LinearGradient
+                      colors={['#e74c3c', '#f1c40f', '#27ae60']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={{
+                        width: '100%',
+                        height: 28,
+                        borderRadius: 14,
+                        justifyContent: 'center',
+                        borderWidth: 2,
+                        borderColor: '#333',
+                      }}
+                      onLayout={e => setBarWidth(e.nativeEvent.layout.width)}
+                    />
+                    {/* Cover overlay to hide the unfilled part */}
+                    <View
+                      style={{
+                        position: 'absolute',
+                        top: 2,
+                        bottom: 2,
+                        right: 2,
+                        width: `${100 - cleanliness}%`,
+                        backgroundColor: '#fff',
+                        borderTopRightRadius: 14,
+                        borderBottomRightRadius: 14,
+                      }}
+                    />
+                  </View>
+                  <Text style={{ fontFamily: 'Outfit-Bold', fontSize: 14, color: '#fff', marginLeft: 12 }}>Clean</Text>
+                </View>
+              </>
+            )}
+            {/* Household Contributions Container */}
+            <View
+              style={{
+                width: '94%',
+                alignSelf: 'center',
+                backgroundColor: '#fff',
+                borderRadius: 20,
+                paddingVertical: 24,
+                paddingHorizontal: 10,
+                marginTop: 8,
+                marginBottom: 24,
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 4 },
+                shadowOpacity: 0.10,
+                shadowRadius: 12,
+                elevation: 4,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, marginLeft: 8, marginRight: 8 }}>
+                <Text
+                  style={{
+                    fontFamily: 'Outfit-Bold',
+                    fontSize: 16,
+                    color: colors.primary.dark,
+                    textAlign: 'left',
+                    letterSpacing: 0.2,
+                  }}
+                >
+                  Household Effort
+                </Text>
+                <View style={{ marginLeft: 12 }}>
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingVertical: 6,
+                      paddingHorizontal: 14,
+                      borderRadius: 14,
+                      backgroundColor: colors.background.paper,
+                      borderWidth: 1,
+                      borderColor: colors.primary.main,
+                      minWidth: 110,
+                    }}
+                    onPress={() => setShowDateDropdown((v) => !v)}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={{ color: colors.primary.main, fontFamily: 'Outfit-Medium', fontSize: 14 }}>
+                      {dateRanges.find(r => r.value === selectedRange)?.label}
+                    </Text>
+                    <Ionicons name={showDateDropdown ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary.main} style={{ marginLeft: 6 }} />
+                  </TouchableOpacity>
+                  {showDateDropdown && (
+                    <View style={{
+                      position: 'absolute',
+                      top: 38,
+                      right: 0,
+                      backgroundColor: '#fff',
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: colors.primary.main,
+                      shadowColor: '#000',
+                      shadowOffset: { width: 0, height: 2 },
+                      shadowOpacity: 0.12,
+                      shadowRadius: 6,
+                      elevation: 8,
+                      minWidth: 110,
+                      zIndex: 100,
+                    }}>
+                      {dateRanges.map((range) => (
+                        <TouchableOpacity
+                          key={range.value}
+                          style={{
+                            paddingVertical: 8,
+                            paddingHorizontal: 14,
+                            backgroundColor: selectedRange === range.value ? colors.primary.light : '#fff',
+                            borderTopLeftRadius: range.value === dateRanges[0].value ? 12 : 0,
+                            borderTopRightRadius: range.value === dateRanges[0].value ? 12 : 0,
+                            borderBottomLeftRadius: range.value === dateRanges[dateRanges.length - 1].value ? 12 : 0,
+                            borderBottomRightRadius: range.value === dateRanges[dateRanges.length - 1].value ? 12 : 0,
+                          }}
+                          onPress={() => {
+                            setSelectedRange(range.value as typeof selectedRange);
+                            setShowDateDropdown(false);
+                          }}
+                        >
+                          <Text style={{ color: colors.primary.main, fontFamily: 'Outfit-Medium', fontSize: 14 }}>{range.label}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row', gap: 12, paddingHorizontal: 4, marginTop: 0, marginBottom: 0 }}>
+                {userLevelData.map((user, idx) => {
+                  const size = 90;
+                  const strokeWidth = 8;
+                  const radius = (size - strokeWidth) / 2;
+                  const circumference = 2 * Math.PI * radius;
+                  const progressValue = user.progress / 100;
+                  return (
+                    <View key={user.id} style={{ alignItems: 'center', justifyContent: 'flex-start', width: size + 24, height: size + 40 }}>
+                      {/* User name label above avatar */}
+                      <Text style={{
+                        fontSize: 13,
+                        fontFamily: 'Outfit-Medium',
+                        color: colors.primary.dark,
+                        marginBottom: 4,
+                        textAlign: 'center',
+                        opacity: 0.5,
+                        zIndex: 2,
+                      }}>{user.first_name}</Text>
+                      <TouchableOpacity
+                        activeOpacity={0.7}
+                        onPress={(e) => handleAvatarPress(user.id, e)}
+                        style={{ alignItems: 'center', justifyContent: 'center', width: size + 24, height: size + 24, right: -14 }}
+                      >
+                        <Svg width={size} height={size} style={{ position: 'absolute', top: 0, left: 0 }}>
+                          <Circle
+                            cx={size / 2}
+                            cy={size / 2}
+                            r={radius}
+                            stroke="#eee"
+                            strokeWidth={strokeWidth}
+                            fill="none"
+                          />
+                          <Circle
+                            cx={size / 2}
+                            cy={size / 2}
+                            r={radius}
+                            stroke={getLevelColor(user.level)}
+                            strokeWidth={strokeWidth}
+                            fill="none"
+                            strokeDasharray={`${circumference * (5/6)},${circumference}`}
+                            strokeDashoffset={circumference * (5/6) * (1 - progressValue)}
+                            strokeLinecap="round"
+                            transform={`rotate(120 ${size / 2} ${size / 2})`}
+                          />
+                        </Svg>
+                        <View style={{
+                          width: size - strokeWidth * 2,
+                          height: size - strokeWidth * 2,
+                          borderRadius: (size - strokeWidth * 2) / 2,
+                          backgroundColor: colors.primary.light,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          position: 'absolute',
+                          top: strokeWidth,
+                          left: strokeWidth,
+                        }}>
+                          <Text style={{ fontSize: 28, fontFamily: 'Outfit-Bold', color: colors.primary.dark }}>
+                            {user.first_name.charAt(0).toUpperCase()}
+                          </Text>
+                        </View>
+                        {/* Level badge */}
+                        <View style={{
+                          position: 'absolute',
+                          bottom: 20,
+                          left: '50%',
+                          transform: [{ translateX: -32 }],
+                          backgroundColor: getLevelColor(user.level),
+                          borderRadius: 10,
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          minWidth: 40,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          shadowColor: '#000',
+                          shadowOffset: { width: 0, height: 1 },
+                          shadowOpacity: 0.12,
+                          shadowRadius: 2,
+                          elevation: 2,
+                        }}>
+                          <Text style={{ fontSize: 12, fontFamily: 'Outfit-Bold', color: '#fff' }}>Lvl {user.level}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </View>
+        </ScrollView>
+
+        <AddChoreModal
+          isVisible={isAddChoreModalVisible}
+          onClose={() => setIsAddChoreModalVisible(false)}
+          chorespaceId={chorespaceId || ''}
+          createdBy={userId || ''}
+          onChoreAdded={handleChoreAdded}
+        />
+
+        {userPopup && userPopup.visible && (
+          <View
+            style={{
+              position: 'absolute',
+              left: userPopup.x - 60,
+              top: userPopup.y - 120,
+              backgroundColor: '#fff',
+              borderRadius: 12,
+              padding: 14,
+              minWidth: 120,
+              alignItems: 'center',
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.15,
+              shadowRadius: 6,
+              elevation: 8,
+              zIndex: 999,
+            }}
+          >
+            <Text style={{ fontFamily: 'Outfit-Bold', fontSize: 16, color: colors.primary.dark, marginBottom: 4 }}>
+              {users.find(u => u.id === userPopup.userId)?.first_name}
+            </Text>
+            <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 14, color: colors.primary.main }}>
+              {getUserEffortStats(userPopup.userId).count} completed chores
+            </Text>
+            <Text style={{ fontFamily: 'Outfit-Regular', fontSize: 13, color: colors.primary.dark }}>
+              {getUserEffortStats(userPopup.userId).totalEffort} effort points
+            </Text>
+          </View>
+        )}
+      </SafeAreaView>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    padding: 20,
+  },
+  title: {
+    fontSize: 32,
+    fontFamily: 'Outfit-SemiBold',
+    marginBottom: 30,
+    color: '#efbcd5ff', // fairy-tale color
+  },
+  houseContainer: {
+    alignItems: 'center',
+    marginBottom: 30,
+  },
+  houseImage: {
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  ghostInHouse: {
+    position: 'absolute',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  membersGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 20,
+  },
+  memberCard: {
+    width: '47%',
+    aspectRatio: 1,
+    borderRadius: 25,
+    padding: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    shadowOpacity: 0.3,
+    shadowRadius: 4.65,
+    elevation: 8,
+  },
+  initialsCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 15,
+  },
+  initials: {
+    fontSize: 24,
+    fontFamily: 'Outfit-Bold',
+    fontWeight: 'bold',
+  },
+  memberName: {
+    fontSize: 20,
+    fontFamily: 'Outfit-Medium',
+    marginBottom: 10,
+    textTransform: 'capitalize',
+  },
+  choreCount: {
+    fontSize: 14,
+    fontFamily: 'Outfit-Bold',
+    fontWeight: 'bold',
+  },
+  fabContainer: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    zIndex: 10,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    shadowOpacity: 0.3,
+    shadowRadius: 4.65,
+    elevation: 8,
+  },
+  fab: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  barMeterContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 30,
+    marginTop: -10,
+    gap: 10,
+    padding: 18,
+    borderRadius: 12,
+  },
+  barMeter: {
+    flex: 1,
+    height: 22,
+    borderRadius: 12,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 3,
+    borderWidth: 2,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  barFill: {
+    display: 'none', // No longer used
+  },
+  barCover: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    borderTopRightRadius: 12,
+    borderBottomRightRadius: 12,
+  },
+  barLabel: {
+    fontFamily: 'Outfit-Bold',
+    fontSize: 16,
+    letterSpacing: 1,
+    color: colors.primary.contrast,
+  },
+  popupContainer: {
+    position: 'absolute',
+    top: 10,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 20,
+  },
+  popupText: {
+    fontFamily: 'Outfit-Bold',
+    fontSize: 18,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 18,
+    borderWidth: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 6,
+    textAlign: 'center',
+    overflow: 'hidden',
+  },
+  overlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    zIndex: 1,
+  },
+  fabMenuContainer: {
+    position: 'absolute',
+    bottom: 30,
+    right: 30,
+    zIndex: 2,
+  },
+  fabMenuItem: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+  },
+  fabMenuButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    marginBottom: 8,
+    shadowOffset: {
+      width: 0,
+      height: 2,
+    },
+    shadowOpacity: 0.25,
+    shadowRadius: 3.84,
+    elevation: 5,
+    width: 140,
+  },
+  fabMenuText: {
+    marginLeft: 8,
+    fontSize: 16,
+    fontFamily: 'Outfit-Medium',
+    flexShrink: 0,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modalContent: {
+    backgroundColor: 'white',
+    borderRadius: 20,
+    padding: 20,
+    width: '90%',
+    maxWidth: 400,
+    shadowColor: '#000',
+    shadowOffset: {
+      width: 0,
+      height: 2,
+    },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 5,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  modalTitle: {
+    fontSize: 24,
+    fontFamily: 'Outfit-Bold',
+    color: colors.primary.dark,
+  },
+  closeButton: {
+    padding: 5,
+  },
+  inputContainer: {
+    marginBottom: 20,
+  },
+  inputLabel: {
+    fontSize: 16,
+    fontFamily: 'Outfit-Medium',
+    color: colors.primary.dark,
+    marginBottom: 8,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 16,
+    fontFamily: 'Outfit-Regular',
+    backgroundColor: '#f9f9f9',
+  },
+  textArea: {
+    height: 100,
+    paddingTop: 12,
+  },
+  submitButton: {
+    backgroundColor: colors.primary.main,
+    borderRadius: 10,
+    padding: 15,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  submitButtonDisabled: {
+    backgroundColor: '#ccc',
+  },
+  submitButtonText: {
+    color: 'white',
+    fontSize: 18,
+    fontFamily: 'Outfit-Bold',
+  },
+});
+
+export default HomeScreen; 
