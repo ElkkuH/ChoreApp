@@ -21,18 +21,14 @@ if (Platform.OS === 'web') {
     (global as any).btoa = (str: string) => Buffer.from(str, 'binary').toString('base64');
   }
 
-  // URL polyfill
-  if (!(global as any).URL) {
-    (global as any).URL = require('url').URL;
+  // Avoid heavy Node URL and util polyfills unless missing
+  if (!(global as any).URL && typeof URL !== 'undefined') {
+    (global as any).URL = URL;
   }
-
-  // TextEncoder polyfill
-  if (!(global as any).TextEncoder) {
-    (global as any).TextEncoder = require('util').TextEncoder;
+  if (!(global as any).TextEncoder && typeof TextEncoder !== 'undefined') {
+    (global as any).TextEncoder = TextEncoder as any;
   }
-
-  // TextDecoder polyfill
-  if (!(global as any).TextDecoder) {
-    (global as any).TextDecoder = require('util').TextDecoder;
+  if (!(global as any).TextDecoder && typeof TextDecoder !== 'undefined') {
+    (global as any).TextDecoder = TextDecoder as any;
   }
 } 
