@@ -1,35 +1,48 @@
 {
   "expo": {
     "name": "ChoreApp",
-    "slug": "chore-app",
+    "slug": "ChoreApp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#2e294e"
+      "backgroundColor": "#ffffff"
     },
     "assetBundlePatterns": [
       "**/*"
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.choreapp"
+      "bundleIdentifier": "com.elkkuh.ChoreApp"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#2e294e"
+        "backgroundColor": "#ffffff"
       },
-      "package": "com.choreapp"
+      "package": "com.elkkuh.ChoreApp"
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-font"
-    ]
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notifications/notification-icon.png",
+          "color": "#E59F71",
+          "sounds": ["./assets/notifications/notification-sound.wav"]
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "d0c37bf3-aef1-437b-a586-abeeb41987af"
+      }
+    }
   }
 }

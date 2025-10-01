@@ -1,5 +1,5 @@
 import './src/config/web-polyfills';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -19,6 +19,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './src/config/supabase';
 import { Provider as PaperProvider } from 'react-native-paper';
 import CustomTabBar from './src/components/CustomTabBar';
+import * as SystemUI from 'expo-system-ui';
+import { StatusBar } from 'expo-status-bar';
 
 // Import screens
 import LoginScreen from './src/screens/LoginScreen';
@@ -27,12 +29,14 @@ import ChorespaceScreen from './src/screens/ChorespaceScreen';
 import ChoresScreen from './src/screens/main/ChoresScreen';
 import HomeScreen from './src/screens/main/HomeScreen';
 import HistoryScreen from './src/screens/main/HistoryScreen';
+import RoutineScreen from './src/screens/main/RoutineScreen';
 import ProfileScreen from './src/screens/main/ProfileScreen';
+import NotificationsScreen from './src/screens/main/NotificationsScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
-const MainTabs = () => {
+const TabNavigator = () => {
   const theme = useTheme();
   
   return (
@@ -55,8 +59,27 @@ const MainTabs = () => {
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Chores" component={ChoresScreen} />
       <Tab.Screen name="History" component={HistoryScreen} />
-      <Tab.Screen name="Profile" component={ProfileScreen} />
+      <Tab.Screen name="Routine" component={RoutineScreen} />
     </Tab.Navigator>
+  );
+};
+
+const MainTabs = () => {
+  const theme = useTheme();
+  
+  return (
+    <Stack.Navigator
+      screenOptions={{
+        headerShown: false,
+        contentStyle: {
+          backgroundColor: theme.colors.background.default,
+        },
+      }}
+    >
+      <Stack.Screen name="MainTabs" component={TabNavigator} />
+      <Stack.Screen name="Profile" component={ProfileScreen} />
+      <Stack.Screen name="Notifications" component={NotificationsScreen} />
+    </Stack.Navigator>
   );
 };
 
@@ -64,15 +87,26 @@ const Navigation = () => {
   const { session, loading, chorespaceId } = useApp();
   const theme = useTheme();
 
-  console.log('Navigation Debug:', { session, loading, chorespaceId });
+  console.log('Navigation Debug:', { 
+    hasSession: !!session, 
+    loading, 
+    hasChorespaceId: !!chorespaceId,
+    userId: session?.user?.id 
+  });
 
   if (loading) {
+    console.log('Navigation showing loading spinner');
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.colors.background.default }}>
         <ActivityIndicator size="large" color={theme.colors.primary.main} />
       </View>
     );
   }
+
+  console.log('Navigation rendering routes based on state:', {
+    isLoggedIn: !!session,
+    hasChorespace: !!chorespaceId
+  });
 
   return (
     <Stack.Navigator
@@ -125,11 +159,15 @@ const ThemedApp = () => {
   );
 };
 
-const LoadingScreen = () => (
-  <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#2e294eff' }}>
-    <ActivityIndicator size="large" color="#8661c1ff" />
-  </View>
-);
+const LoadingScreen = () => {
+  const theme = useTheme();
+
+  return (
+    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.colors.background.default }}>
+      <ActivityIndicator size="large" color={theme.colors.primary.main} />
+    </View>
+  );
+};
 
 const App = () => {
   let [fontsLoaded] = useFonts({
@@ -154,18 +192,29 @@ const App = () => {
     };
   }
 
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync('#000'); // Set navigation bar to dark
+  }, []);
+
   if (!fontsLoaded) {
-    return <LoadingScreen />;
+    return (
+      <ThemeProvider>
+        <LoadingScreen />
+      </ThemeProvider>
+    );
   }
 
   return (
-    <PaperProvider>
-      <ThemeProvider>
-        <AppProvider>
-          <ThemedApp />
-        </AppProvider>
-      </ThemeProvider>
-    </PaperProvider>
+    <>
+      <StatusBar style="light" backgroundColor="rgb(255 216 166)" />
+      <PaperProvider>
+        <ThemeProvider>
+          <AppProvider>
+            <ThemedApp />
+          </AppProvider>
+        </ThemeProvider>
+      </PaperProvider>
+    </>
   );
 };
 

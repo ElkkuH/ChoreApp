@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, Animated, Image, TouchableOpacity, ImageBackground, Dimensions, Modal, TextInput, TouchableWithoutFeedback, RefreshControl } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Animated, Image, TouchableOpacity, ImageBackground, Dimensions, Modal, TextInput, TouchableWithoutFeedback, RefreshControl, Platform } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useApp } from '../../context/AppContext';
 import { supabase } from '../../config/supabase';
@@ -11,6 +11,79 @@ import AddChoreModal from '../../components/AddChoreModal';
 import { useNavigation } from '@react-navigation/native';
 import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { getChoreIcon } from '../../components/getChoreIcon';
+import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
+
+// Configure notification handler
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true
+  }),
+});
+
+async function registerForPushNotificationsAsync(userId: string) {
+  let token;
+  
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'default',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#FF231F7C',
+    });
+  }
+
+  if (Constants.isDevice) {
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+    if (finalStatus !== 'granted') {
+      console.log('Failed to get push token for push notification!');
+      return;
+    }
+    token = (await Notifications.getExpoPushTokenAsync()).data;
+    
+    // Store the token in Supabase
+    const { error } = await supabase
+      .from('user_push_tokens')
+      .upsert({
+        user_id: userId,
+        push_token: token,
+        device_type: Platform.OS,
+        updated_at: new Date().toISOString()
+      }, {
+        onConflict: 'user_id,push_token'
+      });
+
+    if (error) {
+      console.error('Error storing push token:', error);
+    }
+  } else {
+    console.log('Must use physical device for Push Notifications');
+  }
+
+  return token;
+}
+
+type RootStackParamList = {
+  Login: undefined;
+  Register: undefined;
+  Chorespace: undefined;
+  Chores: undefined;
+  Profile: undefined;
+  Notifications: undefined;
+};
+
+type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 interface ChorespaceUser {
   id: string;
@@ -19,24 +92,27 @@ interface ChorespaceUser {
   first_name: string;
   last_name: string;
   chores_done?: number;
+  avatar_icon?: string;
 }
 
 const HomeScreen = () => {
-  const { chorespaceId, chores: allChores, fetchAllChores, userId } = useApp();
+  const { chorespaceId, chores: allChores, fetchAllChores, userId, avatarIcon } = useApp();
   const [users, setUsers] = useState<ChorespaceUser[]>([]);
+  const [userProfiles, setUserProfiles] = useState<Record<string, ChorespaceUser>>({});
   const theme = useTheme();
   const ghostAnimation = useRef(new Animated.Value(0)).current;
   const scaleAnimation = useRef(new Animated.Value(1)).current;
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuAnimation = useRef(new Animated.Value(0)).current;
   const messyAnimation = useRef(new Animated.Value(0)).current;
+  const [expoPushToken, setExpoPushToken] = useState<string>('');
 
   const screenWidth = Dimensions.get('window').width;
   const screenHeight = Dimensions.get('window').height;
   const TOP_HEIGHT = screenHeight * 0.4;
   const BOTTOM_HEIGHT = screenHeight - TOP_HEIGHT;
 
-  const navigation = useNavigation();
+  const navigation = useNavigation<NavigationProp>();
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -46,7 +122,7 @@ const HomeScreen = () => {
     { label: 'Last 30 days', value: 'month' },
   ];
 
-  const [selectedRange, setSelectedRange] = useState<'today' | 'week' | 'month'>('today');
+  const [selectedRange, setSelectedRange] = useState<'today' | 'week' | 'month'>('week');
 
   // Dropdown state for date filter
   const [showDateDropdown, setShowDateDropdown] = useState(false);
@@ -156,16 +232,38 @@ const HomeScreen = () => {
     // Get touch position for popup placement
     const { pageX, pageY } = event.nativeEvent;
     setUserPopup({ userId, visible: true, x: pageX, y: pageY });
-    if (popupTimer.current) clearTimeout(popupTimer.current);
-    popupTimer.current = setTimeout(() => {
-      setUserPopup(null);
-    }, 2000);
+    // Remove auto-close timer - menu stays open until clicked elsewhere
   };
 
   useEffect(() => {
     if (chorespaceId) {
       // Fetch all chores for the chorespace to ensure correct level calculations
       fetchAllChores(chorespaceId);
+
+      // Subscribe to chore changes
+      const channel = supabase.channel('chores-changes')
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'chores',
+            filter: `chorespace_id=eq.${chorespaceId}`
+          },
+          (payload) => {
+            console.log('Chore change received:', payload);
+            // Refresh chores when any change occurs
+            fetchAllChores(chorespaceId);
+          }
+        )
+        .subscribe((status) => {
+          console.log('Chores subscription status:', status);
+        });
+
+      // Cleanup subscription
+      return () => {
+        channel.unsubscribe();
+      };
     }
   }, [chorespaceId]);
 
@@ -186,11 +284,19 @@ const HomeScreen = () => {
           email: member.email,
           user_id: member.user_id,
           first_name: member.first_name,
-          last_name: '', // We don't need this anymore
-          chores_done: 20 // Placeholder
+          last_name: member.last_name || '',
+          chores_done: 20, // Placeholder
+          avatar_icon: member.avatar_icon || 'person-circle'
         }));
 
+        // Create a map for quick user lookup
+        const profilesMap = formattedUsers.reduce((acc, user) => {
+          acc[user.id] = user;
+          return acc;
+        }, {} as Record<string, ChorespaceUser>);
+
         setUsers(formattedUsers);
+        setUserProfiles(profilesMap);
       } catch (error) {
         console.error('Error fetching users:', error);
       }
@@ -386,12 +492,180 @@ const HomeScreen = () => {
     });
   }, [users, allChores, selectedRange]);
 
+  const handleHaunt = async (targetUserId: string) => {
+    try {
+      const { data: targetUser } = await supabase
+        .from('chorespace_members')
+        .select('first_name')
+        .eq('user_id', targetUserId)
+        .single();
+
+      const { data: currentUser } = await supabase
+        .from('chorespace_members')
+        .select('first_name')
+        .eq('user_id', userId)
+        .single();
+
+      if (!currentUser) {
+        throw new Error('Current user not found');
+      }
+
+      // Get the target user's push token
+      const { data: pushTokenData } = await supabase
+        .from('user_push_tokens')
+        .select('push_token')
+        .eq('user_id', targetUserId)
+        .single();
+
+      // Create a notification for the target user
+      const { error } = await supabase
+        .from('notifications')
+        .insert({
+          user_id: targetUserId,
+          type: 'haunt',
+          message: `${currentUser.first_name} is haunting you! Are you slacking off or working hard on your chores? 👻`,
+          created_at: new Date().toISOString(),
+          read: false
+        });
+
+      if (error) throw error;
+
+      // Send push notification if we have the token
+      if (pushTokenData?.push_token) {
+        await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            to: pushTokenData.push_token,
+            title: '👻 You\'ve been haunted!',
+            body: `${currentUser.first_name} is haunting you! Are you slacking off or working hard on your chores?`,
+            data: { type: 'haunt' },
+            sound: 'default',
+            priority: 'high',
+          }),
+        });
+      }
+
+      // Show success message
+      setPopupMessage('👻 Haunt sent!');
+      setShowPopup(true);
+      popupOpacity.setValue(0);
+      Animated.timing(popupOpacity, {
+        toValue: 1,
+        duration: 400,
+        useNativeDriver: true,
+      }).start();
+      const timer = setTimeout(() => {
+        Animated.timing(popupOpacity, {
+          toValue: 0,
+          duration: 400,
+          useNativeDriver: true,
+        }).start(() => setShowPopup(false));
+      }, 2000);
+
+      // Close the user popup
+      setUserPopup(null);
+    } catch (error) {
+      console.error('Error sending haunt:', error);
+      // Show error message
+      setPopupMessage('Failed to send haunt 😢');
+      setShowPopup(true);
+    }
+  };
+
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+
+  // Add this function to check for unread notifications
+  const checkUnreadNotifications = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('read', false);
+
+      if (error) throw error;
+      setUnreadNotifications(data.length);
+    } catch (error) {
+      console.error('Error checking unread notifications:', error);
+    }
+  };
+
+  // Add this useEffect to check for unread notifications
+  useEffect(() => {
+    checkUnreadNotifications();
+
+    // Subscribe to notification changes
+    const channel = supabase.channel('notifications-count')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${userId}`
+        },
+        (payload) => {
+          console.log('Notification change received:', payload);
+          // Immediately check for unread count
+          checkUnreadNotifications();
+        }
+      )
+      .subscribe((status) => {
+        console.log('Subscription status:', status);
+      });
+
+    // Cleanup subscription
+    return () => {
+      channel.unsubscribe();
+    };
+  }, [userId]);
+
+  // Add this useEffect to check count when returning to the screen
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      checkUnreadNotifications();
+    });
+
+    return unsubscribe;
+  }, [navigation]);
+
+  // Request notification permissions and get push token
+  useEffect(() => {
+    if (userId) {
+      registerForPushNotificationsAsync(userId).then(token => {
+        if (token) {
+          setExpoPushToken(token);
+        }
+      });
+    }
+
+    // Set up notification response handler
+    const notificationListener = Notifications.addNotificationReceivedListener(notification => {
+      console.log('Notification received:', notification);
+    });
+
+    const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
+      console.log('Notification response:', response);
+      // Navigate to notifications screen when notification is tapped
+      navigation.navigate('Notifications');
+    });
+
+    return () => {
+      Notifications.removeNotificationSubscription(notificationListener);
+      Notifications.removeNotificationSubscription(responseListener);
+    };
+  }, [userId]);
+
   return (
-    <View style={{ flex: 1 }}>
-      {/* Background layers */}
-      <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 250, backgroundColor: colors.secondary.main, zIndex: 0 }} />
-      <View style={{ position: 'absolute', top: 250, left: 0, right: 0, bottom: 0, backgroundColor: colors.primary.light, zIndex: 0 }} />
-      <SafeAreaView style={{ flex: 1, backgroundColor: 'transparent' }}>
+    <TouchableWithoutFeedback onPress={() => setUserPopup(null)}>
+      <View style={{ flex: 1 }}>
+        {/* Background layers */}
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 250, backgroundColor: colors.background.paper, zIndex: 0 }} />
+        <View style={{ position: 'absolute', top: 250, left: 0, right: 0, bottom: 0, backgroundColor: colors.primary.main, zIndex: 0 }} />
+        <SafeAreaView style={{ flex: 1, backgroundColor: 'transparent' }}>
         {/* Popup message */}
         {showPopup && (
           <Animated.View style={{
@@ -437,7 +711,76 @@ const HomeScreen = () => {
           }
         >
           {/* Top section: background, ghost, kitchen sink */}
-          <View style={{ width: '100%', height: 250, backgroundColor: colors.secondary.main, position: 'relative', zIndex: 1 }}>
+          {true && (
+          <View style={{ width: '100%', height: 250, backgroundColor: colors.background.paper, position: 'relative', zIndex: 1 }}>
+            {/* Notification Button */}
+            <TouchableOpacity 
+              style={{
+                position: 'absolute',
+                top: 20,
+                left: 20,
+                zIndex: 100,
+                padding: 8,
+                backgroundColor: 'rgba(255,255,255,0.9)',
+                borderRadius: 20,
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.1,
+                shadowRadius: 4,
+                elevation: 3,
+              }}
+              onPress={() => navigation.navigate('Notifications')}
+            >
+              <View>
+                <Ionicons name="notifications-outline" size={32} color={colors.primary.main} />
+                {unreadNotifications > 0 && (
+                  <View style={{
+                    position: 'absolute',
+                    top: -4,
+                    right: -4,
+                    backgroundColor: '#ff3b30',
+                    borderRadius: 10,
+                    minWidth: 20,
+                    height: 20,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderWidth: 2,
+                    borderColor: '#fff',
+                  }}>
+                    <Text style={{
+                      color: '#fff',
+                      fontSize: 12,
+                      fontFamily: 'Outfit-Bold',
+                      paddingHorizontal: 4,
+                    }}>
+                      {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </TouchableOpacity>
+
+            {/* Profile Button */}
+            <TouchableOpacity 
+              style={{
+                position: 'absolute',
+                top: 20,
+                right: 20,
+                zIndex: 100,
+                padding: 8,
+                backgroundColor: 'rgba(255,255,255,0.9)',
+                borderRadius: 20,
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.1,
+                shadowRadius: 4,
+                elevation: 3,
+              }}
+              onPress={() => navigation.navigate('Profile')}
+            >
+              <Ionicons name={avatarIcon as any || 'person-circle-outline'} size={32} color={colors.primary.main} />
+            </TouchableOpacity>
+
             <Animated.Image 
               source={require('../../assets/pngs/messy.png')} 
               style={{ 
@@ -457,8 +800,9 @@ const HomeScreen = () => {
             />
             <Image source={require('../../assets/pngs/kitchen_sink.png')} style={{ position: 'absolute', bottom: -40, left: 40, width: 150, height: 150 }} resizeMode="contain" />
           </View>
+          )}
           {/* Bottom section: progress bar and user cards */}
-          <View style={{ width: '100%', backgroundColor: colors.primary.light, alignItems: 'center', flex: 1, paddingTop: 40, position: 'relative' }}>
+          <View style={{ width: '100%', backgroundColor: colors.primary.main, alignItems: 'center', flex: 1, paddingTop: 20, position: 'relative' }}>
             {/* Progress bar section with label tab above */}
             {false && (
               <>
@@ -576,10 +920,10 @@ const HomeScreen = () => {
                     onPress={() => setShowDateDropdown((v) => !v)}
                     activeOpacity={0.85}
                   >
-                    <Text style={{ color: colors.primary.main, fontFamily: 'Outfit-Medium', fontSize: 14 }}>
+                    <Text style={{ color: colors.text.primary, fontFamily: 'Outfit-Medium', fontSize: 14 }}>
                       {dateRanges.find(r => r.value === selectedRange)?.label}
                     </Text>
-                    <Ionicons name={showDateDropdown ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary.main} style={{ marginLeft: 6 }} />
+                    <Ionicons name={showDateDropdown ? 'chevron-up' : 'chevron-down'} size={18} color={colors.text.primary} style={{ marginLeft: 6 }} />
                   </TouchableOpacity>
                   {showDateDropdown && (
                     <View style={{
@@ -615,23 +959,28 @@ const HomeScreen = () => {
                             setShowDateDropdown(false);
                           }}
                         >
-                          <Text style={{ color: colors.primary.main, fontFamily: 'Outfit-Medium', fontSize: 14 }}>{range.label}</Text>
+                          <Text style={{ color: colors.text.primary, fontFamily: 'Outfit-Medium', fontSize: 14 }}>{range.label}</Text>
                         </TouchableOpacity>
                       ))}
                     </View>
                   )}
                 </View>
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row', gap: 12, paddingHorizontal: 4, marginTop: 0, marginBottom: 0 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row', gap: 12, paddingHorizontal: 4, marginTop: 0, marginBottom: 0, alignItems: 'flex-end' }}>
                 {userLevelData.map((user, idx) => {
-                  const size = 90;
+                  // Find the user with the highest effort points
+                  const maxEffort = Math.max(...userLevelData.map(u => getUserEffortStats(u.id).totalEffort));
+                  const isLeading = getUserEffortStats(user.id).totalEffort === maxEffort && maxEffort > 0;
+                  
+                  // Scale the size based on whether they're leading
+                  const size = isLeading ? 95 : 90;
                   const strokeWidth = 8;
                   const radius = (size - strokeWidth) / 2;
                   const circumference = 2 * Math.PI * radius;
                   const progressValue = user.progress / 100;
+                  
                   return (
                     <View key={user.id} style={{ alignItems: 'center', justifyContent: 'flex-start', width: size + 24, height: size + 40 }}>
-                      {/* User name label above avatar */}
                       <Text style={{
                         fontSize: 13,
                         fontFamily: 'Outfit-Medium',
@@ -679,11 +1028,12 @@ const HomeScreen = () => {
                           top: strokeWidth,
                           left: strokeWidth,
                         }}>
-                          <Text style={{ fontSize: 28, fontFamily: 'Outfit-Bold', color: colors.primary.dark }}>
-                            {user.first_name.charAt(0).toUpperCase()}
-                          </Text>
+                          <Ionicons 
+                            name={user.avatar_icon as any || 'person-circle'} 
+                            size={isLeading ? 33 : 32} 
+                            color={colors.primary.dark} 
+                          />
                         </View>
-                        {/* Level badge */}
                         <View style={{
                           position: 'absolute',
                           bottom: 20,
@@ -702,13 +1052,141 @@ const HomeScreen = () => {
                           shadowRadius: 2,
                           elevation: 2,
                         }}>
-                          <Text style={{ fontSize: 12, fontFamily: 'Outfit-Bold', color: '#fff' }}>Lvl {user.level}</Text>
+                          <Text style={{ fontSize: 12, fontFamily: 'Outfit-Bold', color: '#fff' }}>
+                            {getUserEffortStats(user.id).totalEffort} pts
+                          </Text>
                         </View>
                       </TouchableOpacity>
                     </View>
                   );
                 })}
               </ScrollView>
+            </View>
+
+            {/* Recent Completed Chores Container */}
+            <View
+              style={{
+                width: '94%',
+                alignSelf: 'center',
+                backgroundColor: '#fff',
+                borderRadius: 20,
+                paddingVertical: 24,
+                paddingHorizontal: 20,
+                marginTop: 0,
+                marginBottom: 24,
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 4 },
+                shadowOpacity: 0.10,
+                shadowRadius: 12,
+                elevation: 4,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                <Text
+                  style={{
+                    fontFamily: 'Outfit-Bold',
+                    fontSize: 16,
+                    color: colors.primary.dark,
+                    textAlign: 'left',
+                    letterSpacing: 0.2,
+                  }}
+                >
+                  Recent Completed Chores
+                </Text>
+                <TouchableOpacity
+                  onPress={() => navigation.navigate('Chores')}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    paddingVertical: 6,
+                    paddingHorizontal: 12,
+                    borderRadius: 14,
+                    backgroundColor: colors.background.paper,
+                  }}
+                >
+                  <Text style={{ color: colors.primary.main, fontFamily: 'Outfit-Medium', fontSize: 14, marginRight: 4 }}>
+                    View All
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.primary.main} />
+                </TouchableOpacity>
+              </View>
+
+              {allChores
+                .filter(chore => 
+                  chore.status === 'completed' && 
+                  chore.completed_at && 
+                  new Date(chore.completed_at) >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+                )
+                .sort((a, b) => new Date(b.completed_at!).getTime() - new Date(a.completed_at!).getTime())
+                .slice(0, 5)
+                .map((chore, index) => (
+                  <View
+                    key={chore.id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingVertical: 12,
+                      borderBottomWidth: index < 4 ? 1 : 0,
+                      borderBottomColor: colors.background.default,
+                    }}
+                  >
+                    <View style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 16,
+                      backgroundColor: colors.primary.light,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginRight: 12,
+                    }}>
+                      <Ionicons
+                        name={userProfiles[chore.assigned_to]?.avatar_icon as any || 'person-circle'}
+                        size={18}
+                        color={colors.primary.dark}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 14, color: colors.primary.dark }}>
+                        {chore.title}
+                      </Text>
+                      <Text style={{ fontFamily: 'Outfit-Regular', fontSize: 12, color: colors.primary.main, marginTop: 2 }}>
+                        {new Date(chore.completed_at!).toLocaleDateString('en-US', { 
+                          weekday: 'short',
+                          month: 'short',
+                          day: 'numeric'
+                        })}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <Ionicons
+                        name={chore.effort === 1 ? 'leaf-outline' : chore.effort === 2 ? 'fitness-outline' : 'barbell-outline'}
+                        size={16}
+                        color={colors.primary.dark}
+                        style={{ marginRight: 4, opacity: 0.5 }}
+                      />
+                      <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 12, color: colors.primary.dark, opacity: 0.7 }}>
+                        {chore.effort}x
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+
+              {allChores.filter(chore => 
+                chore.status === 'completed' && 
+                chore.completed_at && 
+                new Date(chore.completed_at) >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+              ).length === 0 && (
+                <Text style={{ 
+                  textAlign: 'center', 
+                  color: colors.primary.main, 
+                  fontFamily: 'Outfit-Medium', 
+                  fontSize: 14,
+                  marginTop: 8,
+                  opacity: 0.7
+                }}>
+                  No chores completed in the last 7 days
+                </Text>
+              )}
             </View>
           </View>
         </ScrollView>
@@ -722,37 +1200,56 @@ const HomeScreen = () => {
         />
 
         {userPopup && userPopup.visible && (
-          <View
-            style={{
-              position: 'absolute',
-              left: userPopup.x - 60,
-              top: userPopup.y - 120,
-              backgroundColor: '#fff',
-              borderRadius: 12,
-              padding: 14,
-              minWidth: 120,
-              alignItems: 'center',
-              shadowColor: '#000',
-              shadowOffset: { width: 0, height: 2 },
-              shadowOpacity: 0.15,
-              shadowRadius: 6,
-              elevation: 8,
-              zIndex: 999,
-            }}
-          >
+          <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+            <View
+              style={{
+                position: 'absolute',
+                left: userPopup.x - 60,
+                top: userPopup.y - 120,
+                backgroundColor: '#fff',
+                borderRadius: 12,
+                padding: 14,
+                minWidth: 120,
+                alignItems: 'center',
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.15,
+                shadowRadius: 6,
+                elevation: 8,
+                zIndex: 999,
+              }}
+            >
             <Text style={{ fontFamily: 'Outfit-Bold', fontSize: 16, color: colors.primary.dark, marginBottom: 4 }}>
               {users.find(u => u.id === userPopup.userId)?.first_name}
             </Text>
             <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 14, color: colors.primary.main }}>
               {getUserEffortStats(userPopup.userId).count} completed chores
             </Text>
-            <Text style={{ fontFamily: 'Outfit-Regular', fontSize: 13, color: colors.primary.dark }}>
+            <Text style={{ fontFamily: 'Outfit-Regular', fontSize: 13, color: colors.primary.dark, marginBottom: 12 }}>
               {getUserEffortStats(userPopup.userId).totalEffort} effort points
             </Text>
+            <TouchableOpacity
+              style={{
+                backgroundColor: colors.primary.light,
+                paddingVertical: 8,
+                paddingHorizontal: 16,
+                borderRadius: 20,
+                flexDirection: 'row',
+                alignItems: 'center',
+              }}
+              onPress={() => handleHaunt(userPopup.userId)}
+            >
+              <Ionicons name="skull-outline" size={16} color={colors.primary.dark} style={{ marginRight: 6 }} />
+              <Text style={{ fontFamily: 'Outfit-SemiBold', fontSize: 14, color: colors.primary.dark }}>
+                Haunt
+              </Text>
+            </TouchableOpacity>
           </View>
+          </TouchableWithoutFeedback>
         )}
       </SafeAreaView>
     </View>
+    </TouchableWithoutFeedback>
   );
 };
 
@@ -1023,6 +1520,23 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 18,
     fontFamily: 'Outfit-Bold',
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 20,
+  },
+  profileButton: {
+    padding: 4,
+  },
+  notificationButton: {
+    padding: 4,
+  },
+  backButton: {
+    padding: 4,
   },
 });
 

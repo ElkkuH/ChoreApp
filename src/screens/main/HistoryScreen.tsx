@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 import { useApp } from '../../context/AppContext';
 import { colors } from '../../theme';
@@ -11,11 +11,60 @@ import { Calendar, DateData } from 'react-native-calendars';
 interface UserProfile {
   id: string;
   first_name: string;
+  avatar_icon?: string;
 }
 
 const HistoryScreen = () => {
-  const { chores } = useApp();
+  const { chores, chorespaceDetails } = useApp();
   const [userProfiles, setUserProfiles] = useState<Record<string, UserProfile>>({});
+  const [userTimezone, setUserTimezone] = useState<string>('UTC');
+
+  // Fetch user timezone
+  useEffect(() => {
+    const fetchUserTimezone = async () => {
+      try {
+        const { data: profile, error } = await supabase
+          .from('profiles')
+          .select('timezone')
+          .single();
+
+        if (error) throw error;
+        
+        setUserTimezone(profile.timezone || 'UTC');
+      } catch (error) {
+        console.error('Error fetching user timezone:', error);
+        // Fallback to device timezone if database fetch fails
+        const deviceTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        setUserTimezone(deviceTimezone);
+      }
+    };
+
+    fetchUserTimezone();
+  }, []);
+
+  // Helper function to convert date to user's timezone
+  const getDateInUserTimezone = useCallback((dateString: string): string => {
+    try {
+      const date = new Date(dateString);
+      // Convert to user's timezone and get YYYY-MM-DD format
+      return date.toLocaleDateString('en-CA', { 
+        timeZone: userTimezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      });
+    } catch (error) {
+      console.error('Error converting date:', error);
+      // Fallback to original date parsing
+      return new Date(dateString).toISOString().split('T')[0];
+    }
+  }, [userTimezone]);
+
+  // Update selected date when timezone changes
+  useEffect(() => {
+    const newToday = getDateInUserTimezone(new Date().toISOString());
+    setSelectedDate(newToday);
+  }, [userTimezone, getDateInUserTimezone]);
 
   // Fetch user profiles
   useEffect(() => {
@@ -31,7 +80,7 @@ const HistoryScreen = () => {
         // First get the chorespace members to get the correct user IDs
         const { data: membersData, error: membersError } = await supabase
           .from('chorespace_members')
-          .select('user_id, first_name')
+          .select('user_id, first_name, avatar_icon')
           .in('user_id', userIds);
 
         if (membersError) {
@@ -45,7 +94,8 @@ const HistoryScreen = () => {
         const profilesMap = membersData.reduce((acc, member) => {
           acc[member.user_id] = {
             id: member.user_id,
-            first_name: member.first_name
+            first_name: member.first_name,
+            avatar_icon: member.avatar_icon
           };
           return acc;
         }, {} as Record<string, UserProfile>);
@@ -63,10 +113,9 @@ const HistoryScreen = () => {
   // Get completed chores
   const completedChores = chores.filter(chore => chore.status === 'completed');
 
-  // Group chores by date (YYYY-MM-DD)
+  // Group chores by date (YYYY-MM-DD) using user's timezone
   const groupedChores = completedChores.reduce((acc, chore) => {
-    const dateObj = new Date(chore.completed_at || chore.created_at);
-    const dateKey = dateObj.toISOString().split('T')[0]; // YYYY-MM-DD
+    const dateKey = getDateInUserTimezone(chore.completed_at || chore.created_at);
     if (!acc[dateKey]) {
       acc[dateKey] = [];
     }
@@ -80,13 +129,14 @@ const HistoryScreen = () => {
     return acc;
   }, {} as Record<string, any>);
 
-  // State for selected date
-  const [selectedDate, setSelectedDate] = useState<string>(Object.keys(groupedChores)[0] || new Date().toISOString().split('T')[0]);
+  // State for selected date - use user's timezone for today
+  const today = getDateInUserTimezone(new Date().toISOString());
+  const [selectedDate, setSelectedDate] = useState<string>(today);
   if (selectedDate && !markedDates[selectedDate]) {
     markedDates[selectedDate] = { selected: true, selectedColor: colors.primary.main };
   } else if (selectedDate) {
     markedDates[selectedDate] = { ...markedDates[selectedDate], selected: true, selectedColor: colors.primary.main };
-  }
+    }
 
   const getEffortLabel = (effort: number) => {
     switch (effort) {
@@ -120,9 +170,11 @@ const HistoryScreen = () => {
     
     return (
       <View style={styles.avatarPlaceholder}>
-        <Text style={styles.avatarText}>
-          {profile?.first_name?.charAt(0).toUpperCase() || '?'}
-        </Text>
+        <Ionicons 
+          name={profile?.avatar_icon as any || 'person-circle'} 
+          size={24} 
+          color={colors.primary.dark} 
+        />
       </View>
     );
   };
@@ -133,21 +185,26 @@ const HistoryScreen = () => {
         <Text style={styles.title}>History</Text>
       </View>
 
-      <ScrollView style={styles.content}>
-        <Calendar
-          markedDates={markedDates}
-          onDayPress={(day: DateData) => setSelectedDate(day.dateString)}
-          style={{ marginBottom: 20, borderRadius: 12, overflow: 'hidden' }}
-          theme={{
-            selectedDayBackgroundColor: colors.primary.main,
-            todayTextColor: colors.primary.main,
-            dotColor: colors.primary.main,
-            arrowColor: colors.primary.main,
-            textDayFontFamily: 'Outfit-Regular',
-            textMonthFontFamily: 'Outfit-Bold',
-            textDayHeaderFontFamily: 'Outfit-Medium',
-          }}
-        />
+      <ScrollView
+        style={styles.content}
+        contentContainerStyle={{ paddingRight: 4, paddingLeft: 4, paddingTop: 4}}
+      >
+        <View style={styles.calendarContainer}>
+          <Calendar
+            markedDates={markedDates}
+            onDayPress={(day: DateData) => setSelectedDate(day.dateString)}
+            style={{ marginBottom: 0, borderRadius: 12, overflow: 'hidden' }}
+            theme={{
+              selectedDayBackgroundColor: colors.primary.main,
+              todayTextColor: colors.primary.main,
+              dotColor: colors.primary.main,
+              arrowColor: colors.primary.main,
+              textDayFontFamily: 'Outfit-Regular',
+              textMonthFontFamily: 'Outfit-Bold',
+              textDayHeaderFontFamily: 'Outfit-Medium',
+            }}
+          />
+        </View>
         {groupedChores[selectedDate] && groupedChores[selectedDate].length > 0 ? (
           <View style={styles.dateGroup}>
             <Text style={styles.dateHeader}>{getRelativeDateLabel(selectedDate)}</Text>
@@ -256,6 +313,19 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontFamily: 'Outfit-Bold',
     color: colors.primary.dark,
+  },
+  calendarContainer: {
+    backgroundColor: colors.background.paper,
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 20,
+    // Shadow for iOS
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    // Elevation for Android
+    elevation: 4,
   },
 });
 

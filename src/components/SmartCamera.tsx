@@ -1,85 +1,69 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, Alert, Modal, ScrollView, Animated } from 'react-native';
-import { Camera, CameraType } from 'expo-camera';
+import { CameraView, CameraType, useCameraPermissions } from 'expo-camera';
 import { analyzeImage } from '../services/ai';
 import { Ionicons } from '@expo/vector-icons';
-import { Surface, Button, useTheme } from 'react-native-paper';
+import { Surface, Button } from 'react-native-paper';
+import { useTheme } from '../context/ThemeContext';
 import { supabase } from '../config/supabase';
 import * as FileSystem from 'expo-file-system';
-//import { useTheme } from '../../context/ThemeContext';
+import { commonChores } from '../assets/commonChores';
 
 interface SmartCameraProps {
   onTaskSuggestion?: (suggestion: string, photoUrl?: string) => void;
 }
 
-const COMMON_CHORES = [
-  'Wash dishes',
-  'Clean bathroom',
-  'Vacuum floors',
-  'Do laundry',
-  'Take out trash',
-  'Make bed',
-  'Clean kitchen',
-  'Dust furniture',
-  'Mop floors',
-  'Clean windows',
-  'Water plants',
-];
-
-const choreKeywords: { [key: string]: string[] } = {
-  'wash dishes': ['dish', 'dishes', 'sink', 'plate', 'plates', 'kitchen', 'dirty dishes'],
-  'clean bathroom': ['bathroom', 'toilet', 'shower', 'bathtub', 'bath'],
-  'vacuum/mop floors': ['vacuum', 'carpet', 'floor', 'rug', 'dust'],
-  'do laundry': ['laundry', 'clothes', 'washing machine', 'dryer', 'fabric'],
-  'take out trash': ['trash', 'garbage', 'waste', 'bin', 'trashcan', 'plastic bag'],
-  'make bed': ['bed', 'mattress', 'pillow', 'sheets', 'blanket'],
-  'clean kitchen': ['kitchen', 'counter', 'stove', 'oven', 'microwave'],
-  'dust furniture': ['dust', 'furniture', 'table', 'shelf', 'cabinet'],
-  'cooking': ['cooking', 'cook', 'microwave', 'oven', 'stove', 'pantry'],
-  'clean windows': ['window', 'glass', 'mirror', 'pane'],
-  'water plants': ['plant', 'plants', 'flower', 'flowers', 'watering', 'garden', 'pot', 'pots'],
-};
+function findMatchingChores(items: string[]) {
+  const lowercaseItems = items.map(item => item.toLowerCase());
+  return commonChores.filter(chore =>
+    lowercaseItems.some(keyword =>
+      chore.title.toLowerCase().includes(keyword) ||
+      chore.category.toLowerCase().includes(keyword) ||
+      (chore.keywords && chore.keywords.some(k => k.toLowerCase().includes(keyword)))
+    )
+  );
+}
 
 function findBestMatch(items: string[]): string | null {
   const lowercaseItems = items.map(item => item.toLowerCase());
-  const lowercaseChores = COMMON_CHORES.map(chore => chore.toLowerCase());
-  const scores = lowercaseChores.map((chore) => {
+  let bestChore: string | null = null;
+  let bestScore = 0;
+  for (const chore of commonChores) {
     let score = 0;
-    const keywords = choreKeywords[chore] || [];
-    lowercaseItems.forEach(item => {
-      if (keywords.some(keyword => item.includes(keyword))) {
-        score += 1;
-      }
-    });
-    return { chore: COMMON_CHORES[lowercaseChores.indexOf(chore)], score };
-  });
-  const bestMatch = scores.sort((a, b) => b.score - a.score)[0];
-  return bestMatch.score > 0 ? bestMatch.chore : null;
+    for (const keyword of lowercaseItems) {
+      if (chore.title.toLowerCase().includes(keyword)) score++;
+      if (chore.category.toLowerCase().includes(keyword)) score++;
+      if (chore.keywords && chore.keywords.some(k => k.toLowerCase().includes(keyword))) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestChore = chore.title;
+    }
+  }
+  return bestScore > 0 ? bestChore : null;
 }
 
 const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
   const theme = useTheme();
+  const [permission, requestPermission] = useCameraPermissions();
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
-  const [type, setType] = useState<'back' | 'front'>('back');
+  const [type, setType] = useState<CameraType>('back');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [matchingChores, setMatchingChores] = useState<string[]>([]);
+  const [otherItems, setOtherItems] = useState<string[]>([]);
   const [bestMatch, setBestMatch] = useState<string | null>(null);
   const [showCamera, setShowCamera] = useState(true);
   const [capturedPhoto, setCapturedPhoto] = useState<{ uri: string; base64: string } | null>(null);
   const cameraRef = useRef<any>(null);
 
   useEffect(() => {
-    (async () => {
-      const { status } = await Camera.requestCameraPermissionsAsync();
-      setHasPermission(status === 'granted');
-    })();
-    return () => {
-      if (cameraRef.current) {
-        cameraRef.current = null;
-      }
-    };
-  }, []);
+    if (!permission) return;
+    if (!permission.granted) {
+      requestPermission();
+    }
+    setHasPermission(permission.granted);
+  }, [permission]);
 
   const extractItems = (result: string): string[] => {
     const match = result.match(/I see: (.*?)\. This might suggest/);
@@ -101,14 +85,19 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
         const result = await analyzeImage(photo.base64);
         const items = extractItems(result);
         const match = findBestMatch(items);
+        const foundChores = findMatchingChores(items).map(chore => chore.title);
+        const foundOtherItems = items.filter(
+          item =>
+            !foundChores.some(choreTitle =>
+              choreTitle.toLowerCase().includes(item.toLowerCase())
+            ) &&
+            !commonChores.some(chore =>
+              chore.category.toLowerCase().includes(item.toLowerCase())
+            )
+        );
         setBestMatch(match);
-        const matchingChores = COMMON_CHORES.filter(chore => {
-          const keywords = choreKeywords[chore.toLowerCase()] || [];
-          return items.some(item =>
-            keywords.some(keyword => item.toLowerCase().includes(keyword))
-          );
-        });
-        setSuggestions([...matchingChores, ...items]);
+        setMatchingChores(foundChores);
+        setOtherItems(foundOtherItems);
         setShowSuggestions(true);
       } catch (error) {
         Alert.alert('Error', 'Failed to analyze image. Please try again.', [{ text: 'OK' }]);
@@ -164,6 +153,10 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
     }
   };
 
+  const toggleCameraType = () => {
+    setType(type === 'back' ? 'front' : 'back');
+  };
+
   if (hasPermission === null) {
     return <View />;
   }
@@ -174,76 +167,73 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
   const styles = StyleSheet.create({
     container: {
       flex: 1,
-      backgroundColor: theme.colors.background,
+      backgroundColor: theme.colors.background.default,
     },
     camera: {
       flex: 1,
+      overflow: 'hidden',
     },
     header: {
       position: 'absolute',
-      top: 50,
+      top: theme.spacing.lg,
       left: 0,
       right: 0,
       flexDirection: 'row',
       justifyContent: 'flex-end',
-      paddingHorizontal: 20,
+      paddingHorizontal: theme.spacing.lg,
+      zIndex: 2,
     },
     closeButton: {
       width: 40,
       height: 40,
-      borderRadius: 24,
-      backgroundColor: theme.colors.surfaceVariant,
+      borderRadius: theme.borderRadius.round,
+      backgroundColor: theme.colors.background.paper,
       justifyContent: 'center',
       alignItems: 'center',
+      ...theme.shadows.md,
     },
     captureContainer: {
       position: 'absolute',
-      bottom: 40,
+      bottom: theme.spacing.xl,
       left: 0,
       right: 0,
       alignItems: 'center',
+      zIndex: 2,
     },
     captureButton: {
       width: 70,
       height: 70,
-      borderRadius: 40,
-      backgroundColor: theme.colors.primary,
+      borderRadius: theme.borderRadius.round,
+      backgroundColor: theme.colors.primary.main,
       justifyContent: 'center',
       alignItems: 'center',
-      shadowColor: theme.colors.shadow,
-      shadowOffset: {
-        width: 0,
-        height: 2,
-      },
-      shadowOpacity: 0.25,
-      shadowRadius: 3.84,
-      elevation: 5,
     },
     captureButtonInner: {
       width: 60,
       height: 60,
-      borderRadius: 35,
-      backgroundColor: theme.colors.primary,
+      borderRadius: theme.borderRadius.round,
+      backgroundColor: theme.colors.primary.light,
       justifyContent: 'center',
       alignItems: 'center',
     },
     suggestionsContainer: {
       flex: 1,
-      backgroundColor: theme.colors.scrim,
+      backgroundColor: 'rgba(0,0,0,0.45)',
       justifyContent: 'flex-end',
     },
     suggestionsContent: {
-      backgroundColor: theme.colors.surface,
-      borderTopLeftRadius: 32,
-      borderTopRightRadius: 32,
-      padding: 20,
+      backgroundColor: theme.colors.background.paper,
+      borderTopLeftRadius: theme.borderRadius.xl,
+      borderTopRightRadius: theme.borderRadius.xl,
+      padding: theme.spacing.lg,
       maxHeight: '80%',
+      ...theme.shadows.lg,
     },
     suggestionsHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      marginBottom: 20,
+      marginBottom: theme.spacing.md,
     },
     suggestionsTitleContainer: {
       flexDirection: 'row',
@@ -251,48 +241,52 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
     },
     suggestionsTitle: {
       fontWeight: 'bold',
-      color: theme.colors.onBackground,
-      marginLeft: 8,
-      fontSize: 18,
+      color: theme.colors.text.primary,
+      marginLeft: theme.spacing.sm,
+      fontSize: theme.typography.fontSize.lg,
+      fontFamily: theme.typography.fontFamily.bold,
     },
     closeSuggestionsButton: {
-      padding: 8,
+      padding: theme.spacing.sm,
     },
     suggestionsList: {
       maxHeight: '80%',
     },
     bestMatchContainer: {
-      marginBottom: 24,
+      marginBottom: theme.spacing.xl,
     },
     bestMatchLabel: {
-      color: theme.colors.onSurfaceVariant,
-      marginBottom: 8,
+      color: theme.colors.text.secondary,
+      marginBottom: theme.spacing.sm,
       fontWeight: 'bold',
+      fontFamily: theme.typography.fontFamily.medium,
     },
     bestMatchButton: {
-      backgroundColor: theme.colors.primaryContainer,
-      padding: 16,
-      borderRadius: 24,
+      backgroundColor: theme.colors.primary.light,
+      padding: theme.spacing.lg,
+      borderRadius: theme.borderRadius.xl,
     },
     bestMatchContent: {
       flexDirection: 'row',
       alignItems: 'center',
     },
     bestMatchText: {
-      color: theme.colors.primary,
-      marginLeft: 12,
+      color: theme.colors.primary.main,
+      marginLeft: theme.spacing.md,
       fontWeight: 'bold',
-      fontSize: 20,
+      fontSize: theme.typography.fontSize.xl,
+      fontFamily: theme.typography.fontFamily.bold,
     },
     matchingChoreItem: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingVertical: 12,
-      paddingHorizontal: 16,
-      backgroundColor: theme.colors.surfaceVariant,
-      borderRadius: 20,
-      marginBottom: 8,
+      paddingVertical: theme.spacing.md,
+      paddingHorizontal: theme.spacing.lg,
+      backgroundColor: theme.colors.background.default,
+      borderRadius: theme.borderRadius.lg,
+      marginBottom: theme.spacing.sm,
+      ...theme.shadows.sm,
     },
     matchingChoreContent: {
       flexDirection: 'row',
@@ -300,54 +294,60 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
       flex: 1,
     },
     matchingChoreText: {
-      color: theme.colors.onBackground,
-      marginLeft: 8,
-      fontSize: 16,
+      color: theme.colors.text.primary,
+      marginLeft: theme.spacing.sm,
+      fontSize: theme.typography.fontSize.md,
+      fontFamily: theme.typography.fontFamily.medium,
     },
     divider: {
       height: 1,
-      backgroundColor: theme.colors.outline,
-      marginVertical: 16,
+      backgroundColor: theme.colors.grey[200],
+      marginVertical: theme.spacing.lg,
     },
     otherItemsLabel: {
-      color: theme.colors.onSurfaceVariant,
-      marginBottom: 8,
-      marginTop: 8,
+      color: theme.colors.text.secondary,
+      marginBottom: theme.spacing.sm,
+      marginTop: theme.spacing.sm,
       fontWeight: 'bold',
+      fontFamily: theme.typography.fontFamily.medium,
     },
     otherSuggestionsLabel: {
-      color: theme.colors.onSurfaceVariant,
-      marginBottom: 8,
+      color: theme.colors.text.secondary,
+      marginBottom: theme.spacing.sm,
       fontWeight: 'bold',
+      fontFamily: theme.typography.fontFamily.medium,
     },
     suggestionItem: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingVertical: 12,
+      paddingVertical: theme.spacing.md,
       borderBottomWidth: 1,
-      borderBottomColor: theme.colors.outline,
+      borderBottomColor: theme.colors.grey[200],
     },
     suggestionText: {
-      color: theme.colors.onBackground,
-      fontSize: 16,
+      color: theme.colors.text.primary,
+      fontSize: theme.typography.fontSize.md,
+      fontFamily: theme.typography.fontFamily.regular,
     },
     noMatchesContainer: {
       alignItems: 'center',
-      padding: 24,
-      marginTop: 20,
+      padding: theme.spacing.xl,
+      marginTop: theme.spacing.lg,
     },
     noMatchesText: {
-      color: theme.colors.onBackground,
-      marginTop: 16,
-      marginBottom: 8,
+      color: theme.colors.text.primary,
+      marginTop: theme.spacing.md,
+      marginBottom: theme.spacing.sm,
       fontWeight: 'bold',
-      fontSize: 18,
+      fontSize: theme.typography.fontSize.xl,
+      fontFamily: theme.typography.fontFamily.bold,
     },
     noMatchesSubtext: {
-      color: theme.colors.onSurfaceVariant,
+      color: theme.colors.text.secondary,
       textAlign: 'center',
-      fontSize: 14,
+      fontSize: theme.typography.fontSize.sm,
+      fontFamily: theme.typography.fontFamily.regular,
     },
   });
 
@@ -359,9 +359,9 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
       presentationStyle="fullScreen"
     >
       <View style={styles.container}>
-        <Camera
+        <CameraView
           style={styles.camera}
-          type={type === 'back' ? CameraType.back : CameraType.front}
+          facing={type}
           ref={cameraRef}
         >
           <View style={styles.header}>
@@ -369,7 +369,7 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
               style={styles.closeButton}
               onPress={handleClose}
             >
-              <Ionicons name="close" size={24} color="white" />
+              <Ionicons name="close" size={24} color={theme.colors.primary.main} />
             </TouchableOpacity>
           </View>
 
@@ -380,11 +380,11 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
               disabled={isAnalyzing}
             >
               <View style={styles.captureButtonInner}>
-                <Ionicons name={isAnalyzing ? 'hourglass' : 'camera'} size={24} color="white" />
+                <Ionicons name={isAnalyzing ? 'hourglass' : 'camera'} size={24} color={theme.colors.primary.main} />
               </View>
             </TouchableOpacity>
           </View>
-        </Camera>
+        </CameraView>
 
         <Modal
           visible={showSuggestions}
@@ -416,14 +416,14 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
                       onPress={() => handleSuggestionSelect(bestMatch)}
                     >
                       <View style={styles.bestMatchContent}>
-                        <Ionicons name="star" size={28} color={theme.colors.primary} />
+                        <Ionicons name="star" size={28} color={theme.colors.primary.main} />
                         <Text style={styles.bestMatchText}>{bestMatch}</Text>
                       </View>
                     </TouchableOpacity>
                   </View>
                 )}
 
-                {!bestMatch && suggestions.filter(suggestion => COMMON_CHORES.includes(suggestion)).length === 0 ? (
+                {!bestMatch && matchingChores.length === 0 ? (
                   <View style={styles.noMatchesContainer}>
                     <Ionicons name="search" size={48} color="#666" />
                     <Text style={styles.noMatchesText}>No close matches found</Text>
@@ -431,15 +431,11 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
                   </View>
                 ) : (
                   <>
-                    {suggestions
-                      .filter(suggestion => COMMON_CHORES.includes(suggestion))
-                      .filter(suggestion => suggestion !== bestMatch)
-                      .length > 0 && (
+                    {matchingChores.filter(chore => chore !== bestMatch).length > 0 && (
                       <>
                         <Text style={styles.otherSuggestionsLabel}>Other Matching Chores</Text>
-                        {suggestions
-                          .filter(suggestion => COMMON_CHORES.includes(suggestion))
-                          .filter(suggestion => suggestion !== bestMatch)
+                        {matchingChores
+                          .filter(chore => chore !== bestMatch)
                           .map((suggestion, index) => (
                             <TouchableOpacity
                               key={index}
@@ -447,7 +443,7 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
                               onPress={() => handleSuggestionSelect(suggestion)}
                             >
                               <View style={styles.matchingChoreContent}>
-                                <Ionicons name="checkmark-circle" size={20} color={theme.colors.primary} />
+                                <Ionicons name="checkmark-circle" size={20} color={theme.colors.primary.main} />
                                 <Text style={styles.matchingChoreText}>{suggestion}</Text>
                               </View>
                               <Ionicons name="chevron-forward" size={24} color="#666" />
@@ -458,22 +454,20 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
                   </>
                 )}
 
-                {suggestions.filter(suggestion => !COMMON_CHORES.includes(suggestion)).length > 0 && (
+                {otherItems.length > 0 && (
                   <>
                     <View style={styles.divider} />
                     <Text style={styles.otherItemsLabel}>Other Items Found</Text>
-                    {suggestions
-                      .filter(suggestion => !COMMON_CHORES.includes(suggestion))
-                      .map((suggestion, index) => (
-                        <TouchableOpacity
-                          key={index}
-                          style={styles.suggestionItem}
-                          onPress={() => handleSuggestionSelect(suggestion)}
-                        >
-                          <Text style={styles.suggestionText}>{suggestion}</Text>
-                          <Ionicons name="chevron-forward" size={24} color="#666" />
-                        </TouchableOpacity>
-                      ))}
+                    {otherItems.map((suggestion, index) => (
+                      <TouchableOpacity
+                        key={index}
+                        style={styles.suggestionItem}
+                        onPress={() => handleSuggestionSelect(suggestion)}
+                      >
+                        <Text style={styles.suggestionText}>{suggestion}</Text>
+                        <Ionicons name="chevron-forward" size={24} color="#666" />
+                      </TouchableOpacity>
+                    ))}
                   </>
                 )}
               </ScrollView>

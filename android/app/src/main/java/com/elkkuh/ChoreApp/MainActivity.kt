@@ -1,4 +1,4 @@
-package com.choreapp
+package com.elkkuh.ChoreApp
 
 import android.os.Build
 import android.os.Bundle

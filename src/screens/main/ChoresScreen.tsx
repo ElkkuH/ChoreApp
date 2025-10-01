@@ -1,14 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, TextInput, StyleSheet, Text, ScrollView, TouchableOpacity, RefreshControl, SectionList, Animated, Easing, Alert, Modal } from 'react-native';
 import { useApp } from '../../context/AppContext';
 import { useTheme } from '../../context/ThemeContext';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Chore } from '../../types';
+import { Chore, RecurringChore } from '../../types/index';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getChoreIcon } from '../../components/getChoreIcon';
 import { getRelativeDateLabel } from '../../utils/dateLabel';
+import { supabase } from '../../config/supabase';
+import { getNextDueDate } from '../../components/AddChoreModal';
 
 type RootStackParamList = {
   Login: undefined;
@@ -19,14 +21,20 @@ type RootStackParamList = {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chores'>;
 
+type Section = {
+  title: string;
+  data: RecurringChore[];
+  icon?: keyof typeof Ionicons.glyphMap;
+};
+
 const ChoreItem: React.FC<{
-  item: Chore;
-  onToggle: (choreId: string, currentStatus: string) => void;
+  item: RecurringChore;
+  onToggle: (recurringChoreId: string, completed: boolean) => void;
 }> = ({ item, onToggle }) => {
   const slideAnim = React.useRef(new Animated.Value(0)).current;
   const opacityAnim = React.useRef(new Animated.Value(1)).current;
   const [isSlidingAway, setIsSlidingAway] = React.useState(false);
-  const { colors } = require('../../theme'); // or useTheme if needed
+  const { colors } = require('../../theme');
   const { getChoreIcon } = require('../../components/getChoreIcon');
 
   const getEffortIcon = (value: number) => {
@@ -43,27 +51,12 @@ const ChoreItem: React.FC<{
   };
 
   const handleAnimatedToggle = async () => {
-    if (item.status === 'pending') {
-      setIsSlidingAway(true);
-      Animated.parallel([
-        Animated.timing(slideAnim, {
-          toValue: 300, // slide right
-          duration: 400,
-          easing: Easing.in(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacityAnim, {
-          toValue: 0,
-          duration: 350,
-          useNativeDriver: true,
-        })
-      ]).start(async () => {
-        await onToggle(item.id, item.status);
-      });
-    } else {
-      await onToggle(item.id, item.status);
-    }
+    // Disable undo: do nothing if already completed
+    if (item.completed) return;
+    await onToggle(item.id, !item.completed);
   };
+
+  // Recurring templates may not have explicit due_date; omit label in template list
 
   return (
     <Animated.View
@@ -72,7 +65,7 @@ const ChoreItem: React.FC<{
         { transform: [{ translateX: slideAnim }], opacity: opacityAnim }
       ]}
     >
-      {(item.status === 'completed' || isSlidingAway) && (
+      {(item.completed || isSlidingAway) && (
         <View style={styles.completedOverlay} pointerEvents="none" />
       )}
       <View style={styles.choreContent}>
@@ -84,10 +77,11 @@ const ChoreItem: React.FC<{
         />
         <Text style={[
           styles.choreTitle,
-          item.status === 'completed' && styles.completedChoreTitle
+          item.completed && styles.completedChoreTitle
         ]}>
           {item.title}
         </Text>
+        {/* Templates view omits due date label */}
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
         <Ionicons
@@ -97,11 +91,12 @@ const ChoreItem: React.FC<{
           style={{ marginRight: 8, opacity: 0.5 }}
         />
         <TouchableOpacity
-          style={styles.checkButton}
+          style={[styles.checkButton, item.completed ? { opacity: 0.4 } : null]}
           onPress={handleAnimatedToggle}
+          disabled={item.completed}
         >
           <Ionicons
-            name={item.status === 'completed' || isSlidingAway ? "checkmark-circle" : "ellipse-outline"}
+            name={item.completed || isSlidingAway ? "checkmark-circle" : "ellipse-outline"}
             size={28}
             color={colors.primary.dark}
           />
@@ -113,118 +108,169 @@ const ChoreItem: React.FC<{
 
 const ChoresScreen: React.FC<Props> = () => {
   const [searchQuery, setSearchQuery] = useState('');
-  const { userChores, addChore, userId, chorespaceId, fetchChores, updateChoreStatus } = useApp();
+  const { recurringChores, userId, chorespaceId, fetchRecurringChores, toggleRecurringCompletion } = useApp();
   const theme = useTheme();
   const [refreshing, setRefreshing] = useState(false);
   const [confirmUncompleteVisible, setConfirmUncompleteVisible] = useState(false);
   const [choreToUncomplete, setChoreToUncomplete] = useState<string | null>(null);
 
-  const categoryOptions = [
+  // Unified recurrence filter for date ranges
+  const recurrenceOptions = [
     { label: 'All', value: 'all' },
-    { label: 'Kitchen', value: 'kitchen' },
-    { label: 'Bathroom', value: 'bathroom' },
-    { label: 'Living Room', value: 'living' },
-    { label: 'Bedroom', value: 'bedroom' },
-    { label: 'General', value: 'general' },
-  ];
-  const [selectedCategories, setSelectedCategories] = useState<string[]>(['all']);
+    { label: 'Daily', value: 'daily' },
+    { label: 'Weekly', value: 'weekly' },
+    { label: 'Monthly', value: 'monthly' },
+  ] as const;
+  type RecurrenceFilter = typeof recurrenceOptions[number]['value'];
+  const [selectedRecurrence, setSelectedRecurrence] = useState<RecurrenceFilter>('all');
 
+  // Set up real-time subscription
   useEffect(() => {
+    if (!chorespaceId) return;
+
+    // Subscribe to changes in the recurring_chores table
+    const subscription = supabase
+      .channel('recurring_chores_changes')
+      .on(
+        'postgres_changes',
+        {
+          event: '*', // Listen to all events (INSERT, UPDATE, DELETE)
+          schema: 'public',
+          table: 'recurring_chores',
+          filter: `chorespace_id=eq.${chorespaceId}`
+        },
+        (payload) => {
+          console.log('Real-time update received:', payload);
+          // Refresh the recurring chores list when any change occurs
+          if (chorespaceId && userId) {
+            fetchRecurringChores(chorespaceId, userId);
+          }
+        }
+      )
+      .subscribe();
+
+    // Cleanup subscription on unmount
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [chorespaceId, userId]);
+
+  // Initial fetch
+  useEffect(() => {
+    console.log('Current User ID:', userId);
+    console.log('Current Chorespace ID:', chorespaceId);
     if (chorespaceId && userId) {
-      fetchChores(chorespaceId, userId);
+      fetchRecurringChores(chorespaceId, userId);
     }
   }, [chorespaceId, userId]);
 
   useEffect(() => {
-    console.log('Chores updated:', userChores);
-  }, [userChores]);
-
-  // TEMP: Show all chores for debugging
-  const myPendingChores = userChores;
+    console.log('Recurring chores updated:', recurringChores);
+  }, [recurringChores]);
 
   // Group completed chores by completed_at day
   const groupChoresByDay = (chores: Chore[]): { title: string; data: Chore[] }[] => {
     const groups: Record<string, Chore[]> = {};
     chores.forEach((chore: Chore) => {
-      // Use completed_at for grouping, fallback to created_at if missing
-      const dateObj = new Date(chore.completed_at || chore.created_at);
+      const dateObj = new Date(chore.completed_at ?? chore.created_at ?? 0);
       const dateKey = dateObj.toDateString();
       if (!groups[dateKey]) groups[dateKey] = [];
       groups[dateKey].push(chore);
     });
-    // Convert to SectionList format, sort by completed_at descending
     return Object.keys(groups)
       .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())
       .map(dateKey => ({
         title: getRelativeDateLabel(dateKey),
         data: groups[dateKey].sort((a, b) => {
-          const aTime = a.completed_at ? new Date(a.completed_at).getTime() : new Date(a.created_at).getTime();
-          const bTime = b.completed_at ? new Date(b.completed_at).getTime() : new Date(b.created_at).getTime();
+          const aTime = a.completed_at ? new Date(a.completed_at).getTime() : new Date(a.created_at ?? 0).getTime();
+          const bTime = b.completed_at ? new Date(b.completed_at).getTime() : new Date(b.created_at ?? 0).getTime();
           return bTime - aTime;
         })
       }));
   };
 
-  const filteredPendingChores = userChores
-    .filter(chore =>
-      chore.status === 'pending' &&
-      chore.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
-      (selectedCategories.includes('all') || selectedCategories.includes(chore.category))
-    )
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  // Group chores by type
+  const groupChoresByType = (chores: RecurringChore[]) => {
+    const groups = {
+      daily: [] as RecurringChore[],
+      weekly: [] as RecurringChore[],
+      monthly: [] as RecurringChore[],
+      regular: [] as RecurringChore[]
+    };
 
-  const filteredCompletedChores = userChores
-    .filter(chore =>
-      chore.status === 'completed' &&
-      chore.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
-      (selectedCategories.includes('all') || selectedCategories.includes(chore.category))
-    );
+    // Single pass to preserve original ordering exactly
+    chores.forEach(chore => {
+      const pattern = (chore as any).recurrence_pattern ?? chore.recurring_type;
+      if (pattern) {
+        switch (pattern) {
+          case 'daily':
+            groups.daily.push(chore);
+            return;
+          case 'weekly':
+            groups.weekly.push(chore);
+            return;
+          case 'monthly':
+            groups.monthly.push(chore);
+            return;
+          default:
+            groups.regular.push(chore);
+            return;
+        }
+      }
+      groups.regular.push(chore);
+    });
 
-  const completedSections = groupChoresByDay(filteredCompletedChores);
+    // Maintain original order; do not sort to avoid reordering on completion
 
-  const handleAddChore = async () => {
-    if (!searchQuery.trim()) return;
-
-    try {
-      if (!userId) throw new Error('No userId');
-      await addChore(searchQuery, userId);
-      setSearchQuery('');
-    } catch (error) {
-      console.error('Error adding chore:', error);
-      // Handle error
-    }
+    return groups;
   };
 
-  const handleToggleChoreStatus = async (choreId: string, currentStatus: string) => {
-    const newStatus = currentStatus === 'pending' ? 'completed' : 'pending';
-    if (currentStatus === 'completed') {
-      setChoreToUncomplete(choreId);
-      setConfirmUncompleteVisible(true);
-      return;
-    }
+  // Maintain a stable, first-seen order for chores across re-fetches and status changes
+  const orderMapRef = useRef<Record<string, number>>({});
+  const nextIndexRef = useRef<number>(0);
+
+  useEffect(() => {
+    // Assign indexes to any new chores without changing existing ones
+    recurringChores.forEach((chore) => {
+      if (orderMapRef.current[chore.id] === undefined) {
+        orderMapRef.current[chore.id] = nextIndexRef.current;
+        nextIndexRef.current += 1;
+      }
+    });
+  }, [recurringChores]);
+
+  const filteredChores = recurringChores
+    .filter(chore => chore.title.toLowerCase().includes(searchQuery.toLowerCase()));
+
+  // Sort by stable first-seen index so completion does not move items
+  const stablyOrderedChores = [...filteredChores].sort((a, b) => {
+    const ia = orderMapRef.current[a.id] ?? Number.MAX_SAFE_INTEGER;
+    const ib = orderMapRef.current[b.id] ?? Number.MAX_SAFE_INTEGER;
+    return ia - ib;
+  });
+
+  const groupedChores = groupChoresByType(stablyOrderedChores as any);
+
+  const handleAddChore = async () => {
+    // For now, adding new ad-hoc chores is out of scope when listing recurring templates
+    return;
+  };
+
+  const handleToggleChoreStatus = async (recurringChoreId: string, completed: boolean) => {
     try {
-      await updateChoreStatus(choreId, newStatus);
+      await toggleRecurringCompletion(recurringChoreId, completed);
       if (chorespaceId && userId) {
-        await fetchChores(chorespaceId, userId);
+        await fetchRecurringChores(chorespaceId, userId);
       }
     } catch (error) {
-      console.error('Error toggling chore status:', error);
+      console.error('Error toggling recurring template status:', error);
     }
   };
 
   const handleConfirmUncomplete = async () => {
-    if (!choreToUncomplete) return;
-    try {
-      await updateChoreStatus(choreToUncomplete, 'pending');
-      if (chorespaceId && userId) {
-        await fetchChores(chorespaceId, userId);
-      }
-    } catch (error) {
-      console.error('Error toggling chore status:', error);
-    } finally {
-      setConfirmUncompleteVisible(false);
-      setChoreToUncomplete(null);
-    }
+    // Not used in templates view; keep for UI parity
+    setConfirmUncompleteVisible(false);
+    setChoreToUncomplete(null);
   };
 
   const handleCancelUncomplete = () => {
@@ -236,7 +282,7 @@ const ChoresScreen: React.FC<Props> = () => {
     setRefreshing(true);
     try {
       if (chorespaceId && userId) {
-        await fetchChores(chorespaceId, userId);
+        await fetchRecurringChores(chorespaceId, userId);
       }
     } finally {
       setRefreshing(false);
@@ -272,41 +318,31 @@ const ChoresScreen: React.FC<Props> = () => {
           <View style={styles.header}>
             <Text style={styles.title}>My Chores</Text>
           </View>
-          {/* Category filter horizontal scrollable button list */}
+          {/* Unified recurrence filter (All / Daily / Weekly / Monthly) */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 20, marginTop: 20 }} contentContainerStyle={{ flexDirection: 'row', gap: 8 }}>
-            {categoryOptions.map((cat) => {
-              const isSelected = selectedCategories.includes(cat.value);
+            {recurrenceOptions.map((opt) => {
+              const isSelected = selectedRecurrence === opt.value;
               return (
                 <TouchableOpacity
-                  key={cat.value}
+                  key={opt.value}
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
                     paddingVertical: 0,
-                    paddingHorizontal: 8,
+                    paddingHorizontal: 12,
                     borderRadius: 10,
-                    backgroundColor: isSelected ? colors.primary.light : colors.background.paper,
+                    backgroundColor: isSelected ? colors.primary.dark : colors.background.default,
                     borderWidth: 1,
-                    borderColor: isSelected ? colors.primary.main : colors.primary.main,
-                    minWidth: 60,
-                    marginRight: 2,
+                    borderColor: colors.primary.main,
+                    minWidth: 80,
+                    marginRight: 6,
                     height: 40,
                     justifyContent: 'center',
                   }}
                   activeOpacity={0.85}
-                  onPress={() => {
-                    if (cat.value === 'all') {
-                      setSelectedCategories(['all']);
-                    } else {
-                      let newSelected = selectedCategories.includes(cat.value)
-                        ? selectedCategories.filter(c => c !== cat.value)
-                        : [...selectedCategories.filter(c => c !== 'all'), cat.value];
-                      if (newSelected.length === 0) newSelected = ['all'];
-                      setSelectedCategories(newSelected);
-                    }
-                  }}
+                  onPress={() => setSelectedRecurrence(opt.value)}
                 >
-                  <Text style={{ color: isSelected ? colors.primary.main : colors.primary.dark, fontFamily: 'Outfit-Medium', fontSize: 12 }}>{cat.label}</Text>
+                  <Text style={{ color: isSelected ? colors.primary.contrast : colors.primary.dark, fontFamily: 'Outfit-Bold', fontSize: 12 }}>{opt.label}</Text>
                 </TouchableOpacity>
               );
             })}
@@ -334,44 +370,35 @@ const ChoresScreen: React.FC<Props> = () => {
             </View>
           </View>
         </View>
-        <SectionList
-          sections={completedSections}
+        <SectionList<RecurringChore, Section>
+          sections={(() => {
+            const sections: Section[] = [] as any;
+            if (selectedRecurrence === 'all' || selectedRecurrence === 'daily') {
+              sections.push({ title: 'Daily Chores', data: groupedChores.daily, icon: 'calendar-outline' });
+            }
+            if (selectedRecurrence === 'all' || selectedRecurrence === 'weekly') {
+              sections.push({ title: 'Weekly Chores', data: groupedChores.weekly, icon: 'calendar-outline' });
+            }
+            if (selectedRecurrence === 'all' || selectedRecurrence === 'monthly') {
+              sections.push({ title: 'Monthly Chores', data: groupedChores.monthly, icon: 'calendar-outline' });
+            }
+            // Intentionally omit Regular Chores section per request
+            return sections;
+          })()}
           renderItem={({ item }) => <ChoreItem key={item.id} item={item} onToggle={handleToggleChoreStatus} />}
           keyExtractor={(item) => item.id}
           style={styles.list}
           contentContainerStyle={{ paddingBottom: 20 }}
           stickySectionHeadersEnabled
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-          ListHeaderComponent={
-            <>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 6, marginLeft: 6 }}>
-                <Ionicons name="time-outline" size={20} color={colors.primary.dark} style={{ marginRight: 8 }} />
-                <Text style={[styles.sectionHeader, { fontSize: 22, marginTop: 8, marginBottom: 8 }]}>To Do</Text>
-              </View>
-              {filteredPendingChores.length > 0 ? (
-                filteredPendingChores.map((item) => (
-                  <ChoreItem key={item.id} item={item} onToggle={handleToggleChoreStatus} />
-                ))
-              ) : (
-                <Text style={{ textAlign: 'center', color: colors.primary.main, marginTop: 16, fontFamily: 'Outfit-Medium', fontSize: 16 }}>
-                  No pending chores, great job!
-                </Text>
-              )}
-              {completedSections.length > 0 && (
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 18, marginBottom: 0, marginLeft: 6 }}> 
-                  <Ionicons name="checkmark-done-outline" size={20} color={colors.primary.dark} style={{ marginRight: 8 }} />
-                  <Text style={[styles.sectionHeader, { fontSize: 22, marginTop: 8, marginBottom: 8 }]}>Completed</Text>
-                </View>
-              )}
-            </>
-          }
-          renderSectionHeader={({ section: { title } }) => (
+          renderSectionHeader={({ section: { title, icon } }) => (
             <View style={styles.subHeaderContainer}>
+              <Ionicons name={icon || 'list-outline'} size={20} color={colors.primary.dark} style={{ marginRight: 8 }} />
               <Text style={[styles.sectionHeader, { marginTop: 0, marginBottom: 0 }]}>{title}</Text>
             </View>
           )}
           ListEmptyComponent={
-            filteredPendingChores.length === 0 && filteredCompletedChores.length === 0 ? (
+            filteredChores.length === 0 ? (
               <Text style={{ textAlign: 'center', color: '#aaa', marginTop: 40 }}>No chores found.</Text>
             ) : null
           }
@@ -384,7 +411,7 @@ const ChoresScreen: React.FC<Props> = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background.default,
+    backgroundColor: colors.background.paper,
     padding: 20,
   },
   header: {
@@ -404,11 +431,11 @@ const styles = StyleSheet.create({
   searchInputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f9f9f9',
+    backgroundColor: colors.background.default,
     borderRadius: 12,
     paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: '#ddd',
+    // borderWidth: 1,
+    // borderColor: '#ddd',
   },
   searchIcon: {
     marginRight: 8,
@@ -434,7 +461,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     padding: 16,
-    backgroundColor: '#f9f9f9',
+    backgroundColor: colors.background.default,
     borderRadius: 12,
     marginBottom: 10,
     // borderWidth: 1,

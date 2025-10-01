@@ -1,5 +1,4 @@
 import * as FileSystem from 'expo-file-system';
-import Constants from 'expo-constants';
 
 export async function analyzeImage(base64Image: string): Promise<string> {
   try {
@@ -9,8 +8,8 @@ export async function analyzeImage(base64Image: string): Promise<string> {
       throw new Error('No image data provided');
     }
 
-    const projectId = Constants.expoConfig?.extra?.googleCloudProjectId;
-    const apiKey = Constants.expoConfig?.extra?.googleCloudApiKey;
+    const projectId = process.env.EXPO_PUBLIC_GOOGLE_CLOUD_PROJECT_ID;
+    const apiKey = process.env.EXPO_PUBLIC_GOOGLE_CLOUD_VISION_API_KEY;
 
     if (!apiKey) {
       console.error('Google Cloud API key is missing');

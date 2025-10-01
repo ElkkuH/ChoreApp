@@ -1,121 +1,87 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert } from 'react-native';
-import { useApp } from '../../context/AppContext';
+import React, { useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 import { colors } from '../../theme';
-import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../../config/supabase';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
-interface UserProfile {
-  id: string;
-  first_name: string;
-  email: string;
-  chores_done?: number;
-}
+import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import { useApp } from '../../context/AppContext';
 
 const ProfileScreen = () => {
-  const { userId, chorespaceId, logOut } = useApp();
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const navigation = useNavigation();
+  const { session, logOut, avatarIcon, updateProfileAvatar } = useApp();
+  const [selectedIcon, setSelectedIcon] = useState<string>(avatarIcon || 'person-circle');
 
-  useEffect(() => {
-    const fetchProfile = async () => {
-      try {
-        if (!userId || !chorespaceId) return;
-
-        const { data, error } = await supabase
-          .from('chorespace_members')
-          .select('user_id, first_name, email')
-          .eq('user_id', userId)
-          .eq('chorespace_id', chorespaceId)
-          .single();
-
-        if (error) throw error;
-
-        // Get completed chores count
-        const { count, error: countError } = await supabase
-          .from('chores')
-          .select('*', { count: 'exact', head: true })
-          .eq('assigned_to', userId)
-          .eq('status', 'completed');
-
-        if (countError) throw countError;
-
-        setProfile({
-          id: data.user_id,
-          first_name: data.first_name,
-          email: data.email,
-          chores_done: count || 0
-        });
-      } catch (error) {
-        console.error('Error fetching profile:', error);
-        Alert.alert('Error', 'Failed to load profile information');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchProfile();
-  }, [userId, chorespaceId]);
-
-  const handleLogout = async () => {
-    try {
-      await logOut();
-    } catch (error) {
-      console.error('Error logging out:', error);
-      Alert.alert('Error', 'Failed to log out');
-    }
-  };
-
-  if (loading) {
-    return (
-      <View style={styles.container}>
-        <Text style={styles.loadingText}>Loading profile...</Text>
-      </View>
-    );
-  }
+  const iconOptions: string[] = [
+    'person-circle',
+    'happy',
+    'sparkles',
+    'planet',
+    'rocket',
+    'leaf',
+    'paw',
+    'bulb',
+    'game-controller',
+  ];
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
+        <TouchableOpacity 
+          style={styles.backButton}
+          onPress={() => navigation.goBack()}
+        >
+          <Ionicons name="arrow-back" size={28} color={colors.primary.main} />
+        </TouchableOpacity>
         <Text style={styles.title}>Profile</Text>
+        <View style={styles.placeholder} />
       </View>
 
-      <ScrollView style={styles.content}>
-        {/* Profile Section */}
-        <View style={styles.section}>
+      <View style={styles.content}>
+        <View style={styles.profileSection}>
           <View style={styles.avatarContainer}>
-            <View style={styles.avatarPlaceholder}>
-              <Text style={styles.avatarText}>
-                {profile?.first_name?.charAt(0).toUpperCase() || '?'}
-              </Text>
-            </View>
-            <Text style={styles.name}>{profile?.first_name}</Text>
-            <Text style={styles.email}>{profile?.email}</Text>
+            <Ionicons name={selectedIcon as any} size={80} color={colors.primary.main} />
           </View>
+          <Text style={styles.name}>{session?.user?.user_metadata?.full_name || 'User'}</Text>
+          <Text style={styles.email}>{session?.user?.email}</Text>
         </View>
 
-        {/* Stats Section */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Statistics</Text>
-          <View style={styles.statsContainer}>
-            <View style={styles.statItem}>
-              <Text style={styles.statValue}>{profile?.chores_done || 0}</Text>
-              <Text style={styles.statLabel}>Chores Done</Text>
-            </View>
-          </View>
+        <View style={{ marginBottom: 24 }}>
+          <Text style={styles.sectionLabel}>Choose an avatar</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.iconRow}
+          >
+            {iconOptions.map((icon) => {
+              const isSelected = selectedIcon === icon;
+              return (
+                <TouchableOpacity
+                  key={icon}
+                  style={[styles.iconOption, isSelected && styles.iconOptionSelected]}
+                  onPress={async () => {
+                    setSelectedIcon(icon);
+                    try { await updateProfileAvatar?.(icon); } catch {}
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons
+                    name={icon as any}
+                    size={36}
+                    color={isSelected ? colors.primary.contrast : colors.primary.dark}
+                  />
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         </View>
 
-        {/* Settings Section */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Settings</Text>
-          <TouchableOpacity style={styles.settingItem} onPress={handleLogout}>
-            <Ionicons name="log-out-outline" size={24} color={colors.primary.dark} />
-            <Text style={styles.settingText}>Log Out</Text>
-            <Ionicons name="chevron-forward" size={24} color={colors.primary.dark} />
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+        <TouchableOpacity 
+          style={styles.signOutButton}
+          onPress={logOut}
+        >
+          <Text style={styles.signOutText}>Sign Out</Text>
+        </TouchableOpacity>
+      </View>
     </SafeAreaView>
   );
 };
@@ -123,47 +89,35 @@ const ProfileScreen = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: 'white',
-    padding: 20,
+    backgroundColor: colors.background.paper,
   },
   header: {
-    marginBottom: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 20,
+  },
+  backButton: {
+    padding: 4,
+  },
+  placeholder: {
+    width: 36,
   },
   title: {
     fontSize: 28,
     fontFamily: 'Outfit-Bold',
     color: colors.primary.dark,
-    marginBottom: 20,
   },
   content: {
     flex: 1,
+    padding: 20,
   },
-  section: {
-    marginBottom: 24,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontFamily: 'Outfit-Bold',
-    color: colors.primary.dark,
-    marginBottom: 12,
+  profileSection: {
+    alignItems: 'center',
+    marginBottom: 40,
   },
   avatarContainer: {
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  avatarPlaceholder: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: colors.primary.light,
-    alignItems: 'center',
-    justifyContent: 'center',
     marginBottom: 16,
-  },
-  avatarText: {
-    fontSize: 40,
-    fontFamily: 'Outfit-Bold',
-    color: colors.primary.dark,
   },
   name: {
     fontSize: 24,
@@ -174,51 +128,45 @@ const styles = StyleSheet.create({
   email: {
     fontSize: 16,
     fontFamily: 'Outfit-Regular',
-    color: colors.primary.dark,
-    opacity: 0.7,
+    color: colors.text.secondary,
   },
-  statsContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#f9f9f9',
-    borderRadius: 12,
+  signOutButton: {
+    backgroundColor: colors.error.main,
     padding: 16,
-  },
-  statItem: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  statValue: {
-    fontSize: 24,
-    fontFamily: 'Outfit-Bold',
-    color: colors.primary.dark,
-    marginBottom: 4,
-  },
-  statLabel: {
-    fontSize: 14,
-    fontFamily: 'Outfit-Regular',
-    color: colors.primary.dark,
-    opacity: 0.7,
-  },
-  settingItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f9f9f9',
     borderRadius: 12,
-    padding: 16,
+    alignItems: 'center',
+    marginTop: 'auto',
   },
-  settingText: {
-    flex: 1,
+  signOutText: {
+    color: '#fff',
     fontSize: 16,
+    fontFamily: 'Outfit-SemiBold',
+  },
+  sectionLabel: {
+    fontSize: 14,
     fontFamily: 'Outfit-Medium',
     color: colors.primary.dark,
-    marginLeft: 12,
+    marginBottom: 10,
+    marginLeft: 2,
   },
-  loadingText: {
-    fontSize: 16,
-    fontFamily: 'Outfit-Regular',
-    color: colors.primary.dark,
-    textAlign: 'center',
-    marginTop: 20,
+  iconRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingVertical: 6,
+  },
+  iconOption: {
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: colors.background.default,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.primary.light,
+  },
+  iconOptionSelected: {
+    backgroundColor: colors.primary.main,
+    borderColor: colors.primary.main,
   },
 });
 

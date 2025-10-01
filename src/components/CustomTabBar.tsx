@@ -5,6 +5,7 @@ import { colors } from '../theme';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import type { NavigationHelpers, ParamListBase, TabNavigationState } from '@react-navigation/native';
 import SmartCamera from './SmartCamera';
+import AddChoreModal from './AddChoreModal';
 
 const TAB_BAR_HEIGHT = 60;
 const FAB_SIZE = 64;
@@ -12,6 +13,9 @@ const FAB_SIZE = 64;
 const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [showSmartCamera, setShowSmartCamera] = useState(false);
+  const [isAddChoreModalVisible, setIsAddChoreModalVisible] = useState(false);
+  const [addChoreInitialTitle, setAddChoreInitialTitle] = useState<string | undefined>(undefined);
+  const [addChoreInitialStep, setAddChoreInitialStep] = useState<number | undefined>(undefined);
   const windowWidth = Dimensions.get('window').width;
   const windowHeight = Dimensions.get('window').height;
 
@@ -48,11 +52,26 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
     setShowSmartCamera(true);
   };
 
+  const handleTaskSuggestion = (choreTitle: string) => {
+    setShowSmartCamera(false);
+    setAddChoreInitialTitle(choreTitle);
+    setAddChoreInitialStep(2);
+    setIsAddChoreModalVisible(true);
+  };
+
   return (
     <>
       {showSmartCamera && (
-        <SmartCamera onTaskSuggestion={() => setShowSmartCamera(false)} />
+        <SmartCamera onTaskSuggestion={handleTaskSuggestion} />
       )}
+      <AddChoreModal
+        isVisible={isAddChoreModalVisible}
+        onClose={() => setIsAddChoreModalVisible(false)}
+        chorespaceId={/* TODO: pass correct chorespaceId here */ ''}
+        createdBy={/* TODO: pass correct userId here */ ''}
+        initialChoreTitle={addChoreInitialTitle}
+        initialStep={addChoreInitialStep}
+      />
       {/* Overlay and Menu rendered at the root level */}
       {isMenuOpen && (
         <>
@@ -80,7 +99,7 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
             {/* AI Camera */}
             <View style={styles.menuRow}>
               <View style={styles.menuPill}>
-                <Text style={styles.menuText}>Smart Camera</Text>
+                <Text style={styles.menuText}>Chore Camera</Text>
               </View>
               <TouchableOpacity style={styles.menuIconButton} onPress={handleAICamera}>
                 <Ionicons name="camera" size={26} color="#fff" />
@@ -89,7 +108,7 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
             {/* Add Task */}
             <View style={styles.menuRow}>
               <View style={styles.menuPill}>
-                <Text style={styles.menuText}>Add Chore</Text>
+                <Text style={styles.menuText}>Log Chore</Text>
               </View>
               <TouchableOpacity style={styles.menuIconButton} onPress={handleAddTask}>
                 <Ionicons name="add" size={28} color="#fff" />
@@ -114,6 +133,7 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
           if (route.name === 'Home') iconName = isFocused ? 'home' : 'home-outline';
           else if (route.name === 'Chores') iconName = isFocused ? 'list' : 'list-outline';
           else if (route.name === 'History') iconName = isFocused ? 'calendar' : 'calendar-outline';
+          else if (route.name === 'Routine') iconName = isFocused ? 'repeat' : 'repeat-outline';
           else if (route.name === 'Profile') iconName = isFocused ? 'person' : 'person-outline';
           else iconName = 'ellipse';
           return (
@@ -135,8 +155,8 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
               }}
               style={styles.tabButton}
             >
-              <Ionicons name={iconName} size={28} color={isFocused ? colors.primary.main : colors.primary.dark} />
-              <Text style={[styles.tabLabel, { color: isFocused ? colors.primary.main : colors.primary.dark }]}>
+              <Ionicons name={iconName} size={28} color={isFocused ? colors.primary.contrast : colors.primary.main} />
+              <Text style={[styles.tabLabel, { color: isFocused ? colors.primary.contrast : colors.primary.main }]}>
                 {label}
               </Text>
             </TouchableOpacity>
@@ -165,7 +185,7 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
               onPress={handleFabPress}
               activeOpacity={0.85}
             >
-              <Ionicons name={isMenuOpen ? 'close' : 'add'} size={36} color="#fff" />
+              <Ionicons name='add' size={36} color="#fff" />
             </TouchableOpacity>
           </Animated.View>
         </View>
@@ -183,7 +203,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     height: TAB_BAR_HEIGHT,
-    backgroundColor: colors.background.paper,
+    backgroundColor: colors.secondary.dark,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     shadowColor: '#000',
@@ -226,7 +246,7 @@ const styles = StyleSheet.create({
     width: FAB_SIZE,
     height: FAB_SIZE,
     borderRadius: FAB_SIZE / 2,
-    backgroundColor: colors.primary.dark,
+    backgroundColor: colors.secondary.dark,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
@@ -251,7 +271,7 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   menuPill: {
-    backgroundColor: '#111',
+    backgroundColor: colors.secondary.dark,
     borderRadius: 16,
     paddingVertical: 8,
     paddingHorizontal: 18,
@@ -269,7 +289,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   menuIconButton: {
-    backgroundColor: '#111',
+    backgroundColor: colors.secondary.dark,
     width: 64,
     height: 64,
     borderRadius: 32,

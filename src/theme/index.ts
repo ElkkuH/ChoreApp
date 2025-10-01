@@ -1,14 +1,14 @@
 export const colors = {
   primary: {
-    main: '#ba5a31ff', // sinopia
-    light: '#e59f71ff', // buff
-    dark: '#0c0c0cff', // night (for contrast)
+    main: '#e59f71ff', // sinopia
+    light: 'rgb(255 208 177)', // buff
+    dark: 'rgb(127 58 58)', // night (for contrast)
     contrast: '#ffffffff', // white
   },
   secondary: {
     main: '#F5D5C9', // emerald
     light: '#e59f71ff', // buff
-    dark: '#ba5a31ff', // sinopia
+    dark: 'rgb(35 48 104)', // sinopia
     contrast: '#0c0c0cff', // night
   },
   error: {
@@ -42,13 +42,13 @@ export const colors = {
     900: '#0c0c0cff', // night
   },
   text: {
-    primary: '#0c0c0cff', // night
-    secondary: '#ba5a31ff', // sinopia
+    primary: '#ba5a31ff', // night
+    secondary: '#e59f71ff', // sinopia
     disabled: '#bdbdbd',
   },
   background: {
-    default: '#ffffffff', // white
-    paper: '#f7f7f7', // very light grey
+    default: '#ffffff', // white
+    paper: 'rgb(255 216 166)', // very light grey
   },
 };
 
