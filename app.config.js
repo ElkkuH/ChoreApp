@@ -19,14 +19,16 @@ export default {
     assetBundlePatterns: ['**/*'],
     ios: {
       supportsTablet: true,
-      bundleIdentifier: 'com.elkkuh.ChoreApp'
+      bundleIdentifier: 'com.elkkuh.ChoreApp',
+      jsEngine: 'hermes'
     },
     android: {
       adaptiveIcon: {
         foregroundImage: './assets/adaptive-icon.png',
         backgroundColor: '#ffffff',
       },
-      package: 'com.elkkuh.ChoreApp'
+      package: 'com.elkkuh.ChoreApp',
+      jsEngine: 'hermes'
     },
     web: {
       favicon: './assets/favicon.png',

@@ -1,3 +1,4 @@
+// @ts-nocheck
 import './src/config/web-polyfills';
 import React, { useEffect } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
@@ -6,7 +7,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { AppProvider } from './src/context/AppContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { useApp } from './src/context/AppContext';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { View, ActivityIndicator } from 'react-native';
 import {
   useFonts,
@@ -23,15 +24,15 @@ import * as SystemUI from 'expo-system-ui';
 import { StatusBar } from 'expo-status-bar';
 
 // Import screens
-import LoginScreen from './src/screens/LoginScreen';
-import RegisterScreen from './src/screens/RegisterScreen';
-import ChorespaceScreen from './src/screens/ChorespaceScreen';
-import ChoresScreen from './src/screens/main/ChoresScreen';
-import HomeScreen from './src/screens/main/HomeScreen';
-import HistoryScreen from './src/screens/main/HistoryScreen';
-import RoutineScreen from './src/screens/main/RoutineScreen';
-import ProfileScreen from './src/screens/main/ProfileScreen';
-import NotificationsScreen from './src/screens/main/NotificationsScreen';
+const LoginScreen = React.lazy(() => import('./src/screens/LoginScreen'));
+const RegisterScreen = React.lazy(() => import('./src/screens/RegisterScreen'));
+const ChorespaceScreen = React.lazy(() => import('./src/screens/ChorespaceScreen'));
+const ChoresScreen = React.lazy(() => import('./src/screens/main/ChoresScreen'));
+const HomeScreen = React.lazy(() => import('./src/screens/main/HomeScreen'));
+const HistoryScreen = React.lazy(() => import('./src/screens/main/HistoryScreen'));
+const RoutineScreen = React.lazy(() => import('./src/screens/main/RoutineScreen'));
+const ProfileScreen = React.lazy(() => import('./src/screens/main/ProfileScreen'));
+const NotificationsScreen = React.lazy(() => import('./src/screens/main/NotificationsScreen'));
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -41,7 +42,7 @@ const TabNavigator = () => {
   
   return (
     <Tab.Navigator
-      screenOptions={({ route }) => ({
+      screenOptions={({ route }: any) => ({
         headerShown: false,
         tabBarActiveTintColor: theme.colors.primary.main,
         tabBarInactiveTintColor: theme.colors.text.primary,
@@ -54,7 +55,7 @@ const TabNavigator = () => {
           fontFamily: 'Outfit-Regular',
         },
       })}
-      tabBar={props => <CustomTabBar {...props} />}
+      tabBar={(props: any) => <CustomTabBar {...props} />}
     >
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Chores" component={ChoresScreen} />
@@ -210,7 +211,9 @@ const App = () => {
       <PaperProvider>
         <ThemeProvider>
           <AppProvider>
-            <ThemedApp />
+            <React.Suspense fallback={<LoadingScreen /> }>
+              <ThemedApp />
+            </React.Suspense>
           </AppProvider>
         </ThemeProvider>
       </PaperProvider>

@@ -7,50 +7,43 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors } from '../../theme';
 import { FAB } from 'react-native-paper';
-import AddChoreModal from '../../components/AddChoreModal';
+const AddChoreModal = React.lazy(() => import('../../components/AddChoreModal'));
 import { useNavigation } from '@react-navigation/native';
 import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getChoreIcon } from '../../components/getChoreIcon';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
-
-// Configure notification handler
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    shouldShowBanner: true,
-    shouldShowList: true
-  }),
-});
+// Lazy-load notifications only on native to avoid heavy web bundle
 
 async function registerForPushNotificationsAsync(userId: string) {
   let token;
-  
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#FF231F7C',
-    });
-  }
-
-  if (Constants.isDevice) {
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
+  if (Platform.OS !== 'web') {
+    const Notifications = await import('expo-notifications');
+    const Constants = await import('expo-constants');
+    // Android channel
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'default',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: '#FF231F7C',
+      });
     }
-    if (finalStatus !== 'granted') {
-      console.log('Failed to get push token for push notification!');
-      return;
+    if (Constants.default.isDevice) {
+      const { status: existingStatus } = await Notifications.getPermissionsAsync();
+      let finalStatus = existingStatus;
+      if (existingStatus !== 'granted') {
+        const { status } = await Notifications.requestPermissionsAsync();
+        finalStatus = status;
+      }
+      if (finalStatus !== 'granted') {
+        console.log('Failed to get push token for push notification!');
+        return;
+      }
+      token = (await Notifications.getExpoPushTokenAsync()).data;
+    } else {
+      console.log('Must use physical device for Push Notifications');
     }
-    token = (await Notifications.getExpoPushTokenAsync()).data;
     
     // Store the token in Supabase
     const { error } = await supabase
@@ -67,8 +60,6 @@ async function registerForPushNotificationsAsync(userId: string) {
     if (error) {
       console.error('Error storing push token:', error);
     }
-  } else {
-    console.log('Must use physical device for Push Notifications');
   }
 
   return token;
@@ -632,30 +623,42 @@ const HomeScreen = () => {
     return unsubscribe;
   }, [navigation]);
 
-  // Request notification permissions and get push token
+  // Request notification permissions and get push token (native only)
   useEffect(() => {
-    if (userId) {
-      registerForPushNotificationsAsync(userId).then(token => {
-        if (token) {
-          setExpoPushToken(token);
-        }
+    let notificationListener: any;
+    let responseListener: any;
+    (async () => {
+      if (Platform.OS === 'web') return;
+      const Notifications = await import('expo-notifications');
+      // Configure handler
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowAlert: true,
+          shouldPlaySound: true,
+          shouldSetBadge: true,
+          shouldShowBanner: true,
+          shouldShowList: true,
+        }),
       });
-    }
-
-    // Set up notification response handler
-    const notificationListener = Notifications.addNotificationReceivedListener(notification => {
-      console.log('Notification received:', notification);
-    });
-
-    const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
-      console.log('Notification response:', response);
-      // Navigate to notifications screen when notification is tapped
-      navigation.navigate('Notifications');
-    });
-
+      if (userId) {
+        const token = await registerForPushNotificationsAsync(userId);
+        if (token) setExpoPushToken(token);
+      }
+      notificationListener = Notifications.addNotificationReceivedListener((notification) => {
+        console.log('Notification received:', notification);
+      });
+      responseListener = Notifications.addNotificationResponseReceivedListener((response) => {
+        console.log('Notification response:', response);
+        navigation.navigate('Notifications');
+      });
+    })();
     return () => {
-      Notifications.removeNotificationSubscription(notificationListener);
-      Notifications.removeNotificationSubscription(responseListener);
+      if (Platform.OS === 'web') return;
+      (async () => {
+        const Notifications = await import('expo-notifications');
+        if (notificationListener) Notifications.removeNotificationSubscription(notificationListener);
+        if (responseListener) Notifications.removeNotificationSubscription(responseListener);
+      })();
     };
   }, [userId]);
 
@@ -1191,13 +1194,15 @@ const HomeScreen = () => {
           </View>
         </ScrollView>
 
-        <AddChoreModal
-          isVisible={isAddChoreModalVisible}
-          onClose={() => setIsAddChoreModalVisible(false)}
-          chorespaceId={chorespaceId || ''}
-          createdBy={userId || ''}
-          onChoreAdded={handleChoreAdded}
-        />
+        <React.Suspense fallback={null}>
+          <AddChoreModal
+            isVisible={isAddChoreModalVisible}
+            onClose={() => setIsAddChoreModalVisible(false)}
+            chorespaceId={chorespaceId || ''}
+            createdBy={userId || ''}
+            onChoreAdded={handleChoreAdded}
+          />
+        </React.Suspense>
 
         {userPopup && userPopup.visible && (
           <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
