@@ -59,10 +59,14 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
     setIsAddChoreModalVisible(true);
   };
 
+  const handleSmartCameraClose = () => {
+    setShowSmartCamera(false);
+  };
+
   return (
     <>
       {showSmartCamera && (
-        <SmartCamera onTaskSuggestion={handleTaskSuggestion} />
+        <SmartCamera onTaskSuggestion={handleTaskSuggestion} onClose={handleSmartCameraClose} />
       )}
       <AddChoreModal
         isVisible={isAddChoreModalVisible}
@@ -99,7 +103,7 @@ const CustomTabBar = ({ state, descriptors, navigation }: BottomTabBarProps) => 
             {/* AI Camera */}
             <View style={styles.menuRow}>
               <View style={styles.menuPill}>
-                <Text style={styles.menuText}>Chore Camera</Text>
+                <Text style={styles.menuText}>Smart Camera</Text>
               </View>
               <TouchableOpacity style={styles.menuIconButton} onPress={handleAICamera}>
                 <Ionicons name="camera" size={26} color="#fff" />

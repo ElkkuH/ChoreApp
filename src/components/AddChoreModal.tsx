@@ -95,7 +95,8 @@ const AddChoreModal: React.FC<AddChoreModalProps> = ({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('general');
-  const [isRecurring, setIsRecurring] = useState(defaultRecurringType ? true : false);
+  const isRoutineFlow = !!defaultRecurringType;
+  const [isRecurring, setIsRecurring] = useState(isRoutineFlow ? true : false);
   const [recurringType, setRecurringType] = useState<RecurringType>(defaultRecurringType || null);
   const [dayOfWeek, setDayOfWeek] = useState<number>(new Date().getDay());
   const [dayOfMonth, setDayOfMonth] = useState<number>(new Date().getDate());
@@ -109,6 +110,14 @@ const AddChoreModal: React.FC<AddChoreModalProps> = ({
       setEffort(1);
       setIsCompleted(true);
       setExpandedCategories({});
+      // Ensure correct defaults for routine flow
+      if (isRoutineFlow) {
+        setIsRecurring(true);
+        setRecurringType(defaultRecurringType || 'daily');
+      } else {
+        setIsRecurring(false);
+        setRecurringType(null);
+      }
     }
   }, [isVisible, initialChoreTitle, initialStep]);
 
@@ -522,25 +531,14 @@ const AddChoreModal: React.FC<AddChoreModalProps> = ({
                 </View>
               )}
 
-              {/* Recurring Chore Switch and Options */}
-              <View style={{ marginBottom: 16 }}>
-                <Text style={{ fontSize: 15, fontFamily: 'Outfit-Medium', color: colors.primary.dark, marginBottom: 8, marginLeft: 2 }}>
-                  Recurring Chore:
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                  <Switch
-                    value={isRecurring}
-                    onValueChange={setIsRecurring}
-                    thumbColor={isRecurring ? colors.primary.main : '#ccc'}
-                    trackColor={{ false: '#ccc', true: colors.primary.light }}
-                  />
-                  <Text style={{ marginLeft: 10, color: colors.primary.dark, fontFamily: 'Outfit-Regular', fontSize: 16 }}>
-                    {isRecurring ? 'Yes' : 'No'}
+              {/* Recurring options: only show when launched from RoutineScreen */}
+              {isRoutineFlow && (
+                <View style={{ marginBottom: 16 }}>
+                  <Text style={{ fontSize: 15, fontFamily: 'Outfit-Medium', color: colors.primary.dark, marginBottom: 8, marginLeft: 2 }}>
+                    Recurrence:
                   </Text>
-                </View>
-                {isRecurring && (
                   <View style={{ flexDirection: 'row', marginBottom: 8 }}>
-                    {['daily', 'weekly', 'monthly'].map(type => (
+                    {(['daily', 'weekly', 'monthly'] as const).map(type => (
                       <TouchableOpacity
                         key={type}
                         style={{
@@ -549,7 +547,7 @@ const AddChoreModal: React.FC<AddChoreModalProps> = ({
                           padding: 8,
                           marginRight: 8,
                         }}
-                        onPress={() => setRecurringType(type as RecurringType)}
+                        onPress={() => setRecurringType(type)}
                       >
                         <Text style={{
                           color: recurringType === type ? '#fff' : colors.primary.dark,
@@ -560,8 +558,8 @@ const AddChoreModal: React.FC<AddChoreModalProps> = ({
                       </TouchableOpacity>
                     ))}
                   </View>
-                )}
-              </View>
+                </View>
+              )}
             </View>
 
             <View style={styles.effortButtons}>

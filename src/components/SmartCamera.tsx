@@ -5,12 +5,15 @@ import { analyzeImage } from '../services/ai';
 import { Ionicons } from '@expo/vector-icons';
 import { Surface, Button } from 'react-native-paper';
 import { useTheme } from '../context/ThemeContext';
+import { useApp } from '../context/AppContext';
 import { supabase } from '../config/supabase';
 import * as FileSystem from 'expo-file-system';
 import { commonChores } from '../assets/commonChores';
+import ReusableChoreItem from './ReusableChoreItem';
 
 interface SmartCameraProps {
   onTaskSuggestion?: (suggestion: string, photoUrl?: string) => void;
+  onClose?: () => void;
 }
 
 function findMatchingChores(items: string[]) {
@@ -43,8 +46,85 @@ function findBestMatch(items: string[]): string | null {
   return bestScore > 0 ? bestChore : null;
 }
 
-const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
+function findIncompleteRecurringChores(items: string[], recurringChores: any[], userId: string | null): any[] {
+  console.log('findIncompleteRecurringChores called with:', { items, recurringChoresCount: recurringChores?.length, userId });
+  
+  if (!userId || !recurringChores || recurringChores.length === 0) {
+    console.log('Early return - missing data:', { userId: !!userId, recurringChores: !!recurringChores, length: recurringChores?.length });
+    return [];
+  }
+  
+  // Get user's incomplete recurring chores
+  const userIncompleteChores = recurringChores.filter(chore => chore.assigned_to === userId && !chore.completed);
+  console.log('User incomplete chores:', userIncompleteChores.map(chore => ({ title: chore.title, category: chore.category, completed: chore.completed })));
+  
+  // Use the existing keyword matching system from commonChores
+  const lowercaseItems = items.map(item => item.toLowerCase());
+  const matchingCommonChores = findMatchingChores(lowercaseItems);
+  
+  console.log('=== USING EXISTING KEYWORD MATCHING ===');
+  console.log('Common chores that match AI items:', matchingCommonChores.map(chore => chore.title));
+  
+  // Now find recurring chores that match either:
+  // 1. Exact title match with commonChores titles
+  // 2. Category match with matching commonChores  
+  // 3. Keyword match with AI-detected items
+  
+  const matches = userIncompleteChores.filter(chore => {
+    const choreTitle = chore.title.toLowerCase();
+    const choreCategory = chore.category.toLowerCase();
+    
+    // Check if this recurring chore title matches any common chore title
+    const titleMatchesCommonChore = matchingCommonChores.some(commonChore => 
+      choreTitle.includes(commonChore.title.toLowerCase()) || 
+      commonChore.title.toLowerCase().includes(choreTitle)
+    );
+    
+    // Check if this recurring chore category matches common chore categories
+    const categoryMatchesCommonChore = matchingCommonChores.some(commonChore => 
+      choreCategory === commonChore.category
+    );
+    
+    // Check if this recurring chore matches AI-detected items using commonChores keywords
+    const keywordMatches = matchingCommonChores.some(commonChore => {
+      if (!commonChore.keywords) return false;
+      
+      // Check if any AI-detected items match commonChore keywords
+      const commonChoreKeywordMatchesAI = commonChore.keywords.some(keyword => 
+        lowercaseItems.some(aiItem => 
+          keyword.toLowerCase().includes(aiItem) || 
+          aiItem.includes(keyword.toLowerCase())
+        )
+      );
+      
+      // Check if recurring chore title contains commonChore keywords
+      const choreContainsKeywords = commonChore.keywords.some(keyword => 
+        choreTitle.includes(keyword.toLowerCase()) || 
+        keyword.toLowerCase().includes(choreTitle)
+      );
+      
+      return commonChoreKeywordMatchesAI && choreContainsKeywords;
+    });
+    
+    const matches = titleMatchesCommonChore || categoryMatchesCommonChore || keywordMatches;
+    
+    if (matches) {
+      console.log(`MATCH FOUND: "${chore.title}" (${chore.category})`);
+      if (titleMatchesCommonChore) console.log('  - Reason: Title matches common chore');
+      if (categoryMatchesCommonChore) console.log('  - Reason: Category matches common chore');
+      if (keywordMatches) console.log('  - Reason: Keywords match AI detection');
+    }
+    
+    return matches;
+  });
+  
+  console.log('Final recurring chore matches:', matches.length);
+  return matches;
+}
+
+const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion, onClose }) => {
   const theme = useTheme();
+  const { recurringChores, userId, chorespaceId, toggleRecurringCompletion, fetchRecurringChores } = useApp();
   const [permission, requestPermission] = useCameraPermissions();
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [type, setType] = useState<CameraType>('back');
@@ -53,7 +133,7 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
   const [matchingChores, setMatchingChores] = useState<string[]>([]);
   const [otherItems, setOtherItems] = useState<string[]>([]);
   const [bestMatch, setBestMatch] = useState<string | null>(null);
-  const [showCamera, setShowCamera] = useState(true);
+  const [incompleteRecurringChores, setIncompleteRecurringChores] = useState<any[]>([]);
   const [capturedPhoto, setCapturedPhoto] = useState<{ uri: string; base64: string } | null>(null);
   const cameraRef = useRef<any>(null);
 
@@ -64,6 +144,14 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
     }
     setHasPermission(permission.granted);
   }, [permission]);
+
+  // Ensure recurring chores are loaded when camera opens
+  useEffect(() => {
+    if (chorespaceId && (!recurringChores || recurringChores.length === 0)) {
+      console.log('SmartCamera: Fetching recurring chores for chorespace:', chorespaceId);
+      fetchRecurringChores(chorespaceId);
+    }
+  }, [chorespaceId, recurringChores]);
 
   const extractItems = (result: string): string[] => {
     const match = result.match(/I see: (.*?)\. This might suggest/);
@@ -95,9 +183,21 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
               chore.category.toLowerCase().includes(item.toLowerCase())
             )
         );
+        const incompleteRecurring = findIncompleteRecurringChores(items, recurringChores, userId);
+        
+        // Debug logging
+        console.log('SmartCamera Debug:');
+        console.log('- AI detected items:', items);
+        console.log('- User ID:', userId);
+        console.log('- Total recurring chores:', recurringChores?.length || 0);
+        console.log('- User recurring chores:', recurringChores?.filter(chore => chore.assigned_to === userId)?.length || 0);
+        console.log('- Incomplete user recurring chores:', recurringChores?.filter(chore => chore.assigned_to === userId && !chore.completed)?.length || 0);
+        console.log('- Found incomplete recurring chores:', incompleteRecurring.length);
+        
         setBestMatch(match);
         setMatchingChores(foundChores);
         setOtherItems(foundOtherItems);
+        setIncompleteRecurringChores(incompleteRecurring);
         setShowSuggestions(true);
       } catch (error) {
         Alert.alert('Error', 'Failed to analyze image. Please try again.', [{ text: 'OK' }]);
@@ -141,16 +241,30 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
       }
       onTaskSuggestion(suggestion, photoUrl);
       setShowSuggestions(false);
-      setShowCamera(false);
+      onClose?.();
+    }
+  };
+
+  const handleCompleteRecurringChore = async (choreId: string, choreTitle: string) => {
+    try {
+      await toggleRecurringCompletion(choreId, true);
+      
+      // Remove the completed chore from the incomplete list
+      setIncompleteRecurringChores(prev => prev.filter(chore => chore.id !== choreId));
+      
+      Alert.alert(
+        'Great job!', 
+        `You've completed "${choreTitle}"! Keep up the great work!`, 
+        [{ text: 'OK', onPress: () => onClose?.() }]
+      );
+    } catch (error) {
+      Alert.alert('Error', 'Failed to mark chore as completed. Please try again.', [{ text: 'OK' }]);
     }
   };
 
   const handleClose = () => {
     setShowSuggestions(false);
-    setShowCamera(false);
-    if (cameraRef.current) {
-      cameraRef.current = null;
-    }
+    onClose?.();
   };
 
   const toggleCameraType = () => {
@@ -222,7 +336,7 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
       justifyContent: 'flex-end',
     },
     suggestionsContent: {
-      backgroundColor: theme.colors.background.paper,
+      backgroundColor: theme.colors.background.default,
       borderTopLeftRadius: theme.borderRadius.xl,
       borderTopRightRadius: theme.borderRadius.xl,
       padding: theme.spacing.lg,
@@ -349,11 +463,25 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
       fontSize: theme.typography.fontSize.sm,
       fontFamily: theme.typography.fontFamily.regular,
     },
+    quickCompleteLabel: {
+      color: theme.colors.text.primary,
+      marginBottom: theme.spacing.xs,
+      marginTop: theme.spacing.sm,
+      fontWeight: 'bold',
+      fontSize: theme.typography.fontSize.md,
+      fontFamily: theme.typography.fontFamily.bold,
+    },
+    quickCompleteSubtext: {
+      color: theme.colors.text.secondary,
+      marginBottom: theme.spacing.sm,
+      fontSize: theme.typography.fontSize.xs,
+      fontFamily: theme.typography.fontFamily.regular,
+    },
   });
 
   return (
     <Modal
-      visible={showCamera}
+      visible={true}
       animationType="slide"
       onRequestClose={handleClose}
       presentationStyle="fullScreen"
@@ -408,6 +536,24 @@ const SmartCamera: React.FC<SmartCameraProps> = ({ onTaskSuggestion }) => {
               </View>
 
               <ScrollView style={styles.suggestionsList}>
+                {incompleteRecurringChores.length > 0 && (
+                  <>
+                    <Text style={styles.quickCompleteLabel}>Quick Complete</Text>
+                    <Text style={styles.quickCompleteSubtext}>Complete these matching chores instantly!</Text>
+                    {incompleteRecurringChores.map((chore, index) => (
+                      <ReusableChoreItem
+                        key={`recurring-${index}`}
+                        title={chore.title}
+                        category={chore.category}
+                        effort={chore.effort}
+                        onPress={() => handleCompleteRecurringChore(chore.id, chore.title)}
+                        variant="quick-complete"
+                      />
+                    ))}
+                    <View style={styles.divider} />
+                  </>
+                )}
+
                 {bestMatch && (
                   <View style={styles.bestMatchContainer}>
                     <Text style={styles.bestMatchLabel}>Best Match</Text>

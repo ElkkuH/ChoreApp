@@ -8,6 +8,9 @@ export async function analyzeImage(base64Image: string): Promise<string> {
       throw new Error('No image data provided');
     }
 
+    // Remove data URL prefix if present (e.g., "data:image/png;base64,")
+    const cleanBase64 = base64Image.replace(/^data:image\/[a-z]+;base64,/, '');
+
     const projectId = process.env.EXPO_PUBLIC_GOOGLE_CLOUD_PROJECT_ID;
     const apiKey = process.env.EXPO_PUBLIC_GOOGLE_CLOUD_VISION_API_KEY;
 
@@ -23,7 +26,7 @@ export async function analyzeImage(base64Image: string): Promise<string> {
       requests: [
         {
           image: {
-            content: base64Image,
+            content: cleanBase64,
           },
           features: [
             {

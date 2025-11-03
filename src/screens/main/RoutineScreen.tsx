@@ -24,7 +24,7 @@ interface RoutineChore {
 
 const RoutineScreen = () => {
   const navigation = useNavigation();
-  const { recurringChores, chorespaceId, userId, fetchRecurringChores, chorespaceDetails } = useApp();
+  const { recurringChores, chorespaceId, userId, fetchRecurringChores, chorespaceDetails, userProfiles } = useApp();
   const [routines, setRoutines] = useState<RoutineChore[]>([]);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [routineToDelete, setRoutineToDelete] = useState<{ id: string; title: string } | null>(null);
@@ -33,81 +33,44 @@ const RoutineScreen = () => {
 
   // Fetch recurring chores when component mounts
   useEffect(() => {
-    console.log('RoutineScreen: chorespaceId:', chorespaceId);
     if (chorespaceId) {
-      fetchRecurringChores(chorespaceId, userId || '');
+      fetchRecurringChores(chorespaceId);
     }
   }, [chorespaceId]);
 
   // Convert recurring chores to routine format
   useEffect(() => {
-    console.log('RoutineScreen: recurringChores received:', recurringChores);
-    console.log('RoutineScreen: recurringChores length:', recurringChores.length);
-    
     if (recurringChores.length > 0) {
-      console.log('RoutineScreen: First recurring chore:', recurringChores[0]);
-    }
-    
-    const convertChoresWithUserInfo = async () => {
-      const convertedRoutines = await Promise.all(
-        recurringChores.map(async (chore: any) => {
-          console.log('RoutineScreen: Processing chore:', chore);
-          console.log('RoutineScreen: Available columns:', Object.keys(chore));
-          
-          // Handle both possible column names
-          const recurringType = chore.recurring_type || chore.recurrence_pattern;
-          console.log('RoutineScreen: Recurring type:', recurringType);
-          
-          // Fetch user information for the assigned user
-          let assignedUserName = 'Unknown';
-          if (chore.assigned_to) {
-            try {
-              console.log('Fetching user info for:', chore.assigned_to);
-              
-              // Get user info directly from chorespace_members view
-              const { data: memberData, error: memberError } = await supabase
-                .from('chorespace_members')
-                .select('user_id, first_name, last_name, email')
-                .eq('user_id', chore.assigned_to)
-                .single();
-              
-              console.log('Member data result:', { memberData, memberError });
-              
-              if (memberData && !memberError) {
-                const fullName = `${memberData.first_name || ''} ${memberData.last_name || ''}`.trim();
-                if (fullName) {
-                  assignedUserName = fullName;
-                } else if (memberData.email) {
-                  assignedUserName = memberData.email;
-                }
-              }
-            } catch (error) {
-              console.log('Error fetching user info:', error);
-            }
-          }
-          
-          return {
-            id: chore.id,
-            title: chore.title,
-            description: chore.description,
-            frequency: recurringType as 'daily' | 'weekly' | 'monthly',
-            effort: chore.effort,
-            category: chore.category,
-            day_of_week: chore.day_of_week,
-            day_of_month: chore.day_of_month,
-            time_of_day: chore.time_of_day,
-            assigned_to: chore.assigned_to,
-            assigned_user_name: assignedUserName
-          };
-        })
-      );
+      const convertedRoutines = recurringChores.map((chore: any) => {
+        // Handle both possible column names
+        const recurringType = chore.recurring_type || chore.recurrence_pattern;
+        
+        // Get user name from cached userProfiles
+        const userProfile = userProfiles?.[chore.assigned_to];
+        const assignedUserName = userProfile 
+          ? `${userProfile.first_name || ''} ${userProfile.last_name || ''}`.trim() || 'Unknown'
+          : 'Unknown';
+        
+        return {
+          id: chore.id,
+          title: chore.title,
+          description: chore.description,
+          frequency: recurringType as 'daily' | 'weekly' | 'monthly',
+          effort: chore.effort,
+          category: chore.category,
+          day_of_week: chore.day_of_week,
+          day_of_month: chore.day_of_month,
+          time_of_day: chore.time_of_day,
+          assigned_to: chore.assigned_to,
+          assigned_user_name: assignedUserName
+        };
+      });
       
-      console.log('RoutineScreen: Converted routines:', convertedRoutines);
       setRoutines(convertedRoutines);
-    };
-    
-    convertChoresWithUserInfo();
-  }, [recurringChores]);
+    } else {
+      setRoutines([]);
+    }
+  }, [recurringChores, userProfiles]);
 
   const getChoresByFrequency = (frequency: 'daily' | 'weekly' | 'monthly'): Array<{ type: 'chore' | 'empty'; data: RoutineChore | null }> => {
     const chores = routines.filter(chore => chore.frequency === frequency);
@@ -160,10 +123,6 @@ const RoutineScreen = () => {
   };
 
   const handleDeleteRoutine = (routineId: string, routineTitle: string) => {
-    console.log('Attempting to delete routine:', routineId, routineTitle);
-    console.log('Current user ID:', userId);
-    console.log('Current chorespace ID:', chorespaceId);
-    
     if (Platform.OS === 'web') {
       // Use custom modal for web
       setRoutineToDelete({ id: routineId, title: routineTitle });
@@ -254,7 +213,7 @@ const RoutineScreen = () => {
       
       // Refresh the list
       if (chorespaceId) {
-        await fetchRecurringChores(chorespaceId, userId || '');
+        await fetchRecurringChores(chorespaceId);
       }
     } catch (error) {
       console.error('Error deleting routine:', error);
@@ -296,8 +255,8 @@ const RoutineScreen = () => {
 
   const handleChoreAdded = async () => {
     // Refresh the recurring chores list
-    if (chorespaceId && userId) {
-      await fetchRecurringChores(chorespaceId, userId);
+    if (chorespaceId) {
+      await fetchRecurringChores(chorespaceId);
     }
     setIsAddChoreModalVisible(false);
   };
@@ -342,7 +301,11 @@ const RoutineScreen = () => {
             </View>
             
             <View style={styles.detailItem}>
-              <Ionicons name="fitness-outline" size={16} color={colors.primary.main} />
+              <Ionicons 
+                name={chore.effort === 1 ? 'leaf-outline' : chore.effort === 2 ? 'fitness-outline' : 'barbell-outline'}
+                size={16} 
+                color={colors.primary.main} 
+              />
               <Text style={styles.detailText}>{getEffortLabel(chore.effort)}</Text>
             </View>
             
@@ -389,77 +352,74 @@ const RoutineScreen = () => {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={{ flex: 1 }}>
-        <View>
-          <View style={styles.header}>
-            <Text style={styles.title}>Routines</Text>
-          </View>
-        </View>
+      <ScrollView
+        style={styles.scrollContainer}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        
+        <RoutineSection 
+          title="Daily Routines" 
+          frequency="daily"
+          icon="sunny-outline"
+        />
+        <RoutineSection 
+          title="Weekly Routines" 
+          frequency="weekly"
+          icon="calendar-outline"
+        />
+        <RoutineSection 
+          title="Monthly Routines" 
+          frequency="monthly"
+          icon="calendar-number-outline"
+        />
+      </ScrollView>
 
-        <ScrollView style={styles.content}>
-          <RoutineSection 
-            title="Daily Routines" 
-            frequency="daily"
-            icon="sunny-outline"
-          />
-          <RoutineSection 
-            title="Weekly Routines" 
-            frequency="weekly"
-            icon="calendar-outline"
-          />
-          <RoutineSection 
-            title="Monthly Routines" 
-            frequency="monthly"
-            icon="calendar-number-outline"
-          />
-        </ScrollView>
-
-        {/* Custom Delete Modal for Web */}
-        <Modal
-          visible={showDeleteModal}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setShowDeleteModal(false)}
-        >
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
-              <Text style={styles.modalTitle}>Delete Routine</Text>
-              <Text style={styles.modalMessage}>
-                Are you sure you want to delete "{routineToDelete?.title}"? This will remove it from your recurring chores.
-              </Text>
-              <View style={styles.modalActions}>
-                <TouchableOpacity 
-                  style={[styles.modalButton, styles.cancelButton]}
-                  onPress={() => setShowDeleteModal(false)}
-                >
-                  <Text style={styles.cancelButtonText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  style={[styles.modalButton, styles.deleteButton]}
-                  onPress={() => {
-                    if (routineToDelete) {
-                      performDelete(routineToDelete.id, routineToDelete.title);
-                      setShowDeleteModal(false);
-                    }
-                  }}
-                >
-                  <Text style={styles.deleteButtonText}>Delete</Text>
-                </TouchableOpacity>
-              </View>
+      {/* Custom Delete Modal for Web */}
+      <Modal
+        visible={showDeleteModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowDeleteModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Delete Routine</Text>
+            <Text style={styles.modalMessage}>
+              Are you sure you want to delete "{routineToDelete?.title}"? This will remove it from your recurring chores.
+            </Text>
+            <View style={styles.modalActions}>
+              <TouchableOpacity 
+                style={[styles.modalButton, styles.cancelButton]}
+                onPress={() => setShowDeleteModal(false)}
+              >
+                <Text style={styles.cancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[styles.modalButton, styles.deleteButton]}
+                onPress={() => {
+                  if (routineToDelete) {
+                    performDelete(routineToDelete.id, routineToDelete.title);
+                    setShowDeleteModal(false);
+                  }
+                }}
+              >
+                <Text style={styles.deleteButtonText}>Delete</Text>
+              </TouchableOpacity>
             </View>
           </View>
-        </Modal>
+        </View>
+      </Modal>
 
-        {/* Add Chore Modal */}
-        <AddChoreModal
-          isVisible={isAddChoreModalVisible}
-          onClose={() => setIsAddChoreModalVisible(false)}
-          chorespaceId={chorespaceId || ''}
-          createdBy={userId || ''}
-          onChoreAdded={handleChoreAdded}
-          defaultRecurringType={selectedFrequency}
-        />
-      </View>
+      {/* Add Chore Modal */}
+      <AddChoreModal
+        isVisible={isAddChoreModalVisible}
+        onClose={() => setIsAddChoreModalVisible(false)}
+        chorespaceId={chorespaceId || ''}
+        createdBy={userId || ''}
+        onChoreAdded={handleChoreAdded}
+        defaultRecurringType={selectedFrequency}
+      />
     </SafeAreaView>
   );
 };
@@ -468,7 +428,13 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.background.paper,
+  },
+  scrollContainer: {
+    flex: 1,
+  },
+  scrollContent: {
     padding: 20,
+    paddingBottom: 40,
   },
   header: {
     flexDirection: 'row',
@@ -480,9 +446,6 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontFamily: 'Outfit-Bold',
     color: colors.primary.dark,
-  },
-  content: {
-    flex: 1,
   },
   section: {
     marginBottom: 24,
@@ -500,9 +463,6 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   choresList: {
-    backgroundColor: colors.background.default,
-    borderRadius: 16,
-    padding: 12,
   },
   choreItem: {
     backgroundColor: colors.background.default,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, Animated, Image, TouchableOpacity, ImageBackground, Dimensions, Modal, TextInput, TouchableWithoutFeedback, RefreshControl, Platform } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useApp } from '../../context/AppContext';
@@ -12,6 +12,7 @@ import { useNavigation } from '@react-navigation/native';
 import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getChoreIcon } from '../../components/getChoreIcon';
+import { getRelativeDateLabel } from '../../utils/dateLabel';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
@@ -79,6 +80,7 @@ type RootStackParamList = {
   Register: undefined;
   Chorespace: undefined;
   Chores: undefined;
+  History: undefined;
   Profile: undefined;
   Notifications: undefined;
 };
@@ -96,7 +98,17 @@ interface ChorespaceUser {
 }
 
 const HomeScreen = () => {
+  console.log('🚀 HomeScreen render start');
+  const startTime = performance.now();
+  
   const { chorespaceId, chores: allChores, fetchAllChores, userId, avatarIcon } = useApp();
+  console.log('📊 Context data loaded:', { 
+    choresCount: allChores.length, 
+    chorespaceId,
+    userId,
+    time: performance.now() - startTime 
+  });
+  
   const [users, setUsers] = useState<ChorespaceUser[]>([]);
   const [userProfiles, setUserProfiles] = useState<Record<string, ChorespaceUser>>({});
   const theme = useTheme();
@@ -160,6 +172,7 @@ const HomeScreen = () => {
 
   // Calculate cleanliness based on completed chores in the last week
   const calculateCleanliness = () => {
+    const start = performance.now();
     const oneWeekAgo = new Date();
     oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
 
@@ -180,21 +193,19 @@ const HomeScreen = () => {
     const maxEffortPerWeek = 100;
     const cleanliness = Math.min(Math.round((totalEffort / maxEffortPerWeek) * 100), 100);
 
-    console.log('Cleanliness calculation:', {
+    console.log('🧹 Cleanliness calculation:', {
       recentCompletedChores: recentCompletedChores.length,
       totalEffort,
-      cleanliness
+      cleanliness,
+      time: performance.now() - start
     });
 
     return cleanliness;
   };
 
-  // Cleanliness value (0-100)
-  const [cleanliness, setCleanliness] = useState(calculateCleanliness());
-
-  // Update cleanliness when chores change
-  useEffect(() => {
-    setCleanliness(calculateCleanliness());
+  // Memoized cleanliness calculation to prevent unnecessary recalculations
+  const cleanliness = useMemo(() => {
+    return calculateCleanliness();
   }, [allChores]);
 
   // Popup state
@@ -213,8 +224,8 @@ const HomeScreen = () => {
   const [userPopup, setUserPopup] = useState<{ userId: string; visible: boolean; x: number; y: number } | null>(null);
   const popupTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // Helper to get completed chores and effort for a user in the current filter
-  const getUserEffortStats = (userId: string) => {
+  // Memoized helper to get completed chores and effort for a user in the current filter
+  const getUserEffortStats = useCallback((userId: string) => {
     const userCompletedChores = allChores.filter(
       chore =>
         chore.assigned_to === userId &&
@@ -225,15 +236,15 @@ const HomeScreen = () => {
     );
     const totalEffort = userCompletedChores.reduce((sum, chore) => sum + (chore.effort || 1), 0);
     return { count: userCompletedChores.length, totalEffort };
-  };
+  }, [allChores, filterStart, filterEnd]);
 
-  // Handler for avatar press
-  const handleAvatarPress = (userId: string, event: any) => {
+  // Memoized handler for avatar press
+  const handleAvatarPress = useCallback((userId: string, event: any) => {
     // Get touch position for popup placement
     const { pageX, pageY } = event.nativeEvent;
     setUserPopup({ userId, visible: true, x: pageX, y: pageY });
     // Remove auto-close timer - menu stays open until clicked elsewhere
-  };
+  }, []);
 
   useEffect(() => {
     if (chorespaceId) {
@@ -373,32 +384,33 @@ const HomeScreen = () => {
     }).start();
   };
 
-  const handleAddPress = () => {
+  const handleAddPress = useCallback(() => {
     setIsMenuOpen(!isMenuOpen);
     Animated.spring(menuAnimation, {
       toValue: isMenuOpen ? 0 : 1,
       useNativeDriver: true,
     }).start();
-  };
+  }, [isMenuOpen, menuAnimation]);
 
-  const handleAICamera = () => {
+  const handleAICamera = useCallback(() => {
     // TODO: Implement AI camera functionality
     setIsMenuOpen(false);
-  };
+  }, []);
 
-  const handleAddTask = () => {
+  const handleAddTask = useCallback(() => {
     setIsMenuOpen(false);
     setIsAddChoreModalVisible(true);
-  };
+  }, []);
 
-  const handleChoreAdded = () => {
+  const handleChoreAdded = useCallback(() => {
     // Refresh chores when a new chore is added
     if (chorespaceId) {
       fetchAllChores(chorespaceId);
     }
-  };
+  }, [chorespaceId, fetchAllChores]);
 
-  const calculateUserLevel = (userId: string) => {
+  const calculateUserLevel = useCallback((userId: string) => {
+    const start = performance.now();
     // Get all completed chores for this specific user in the selected date range
     const userCompletedChores = allChores.filter(
       chore =>
@@ -414,13 +426,6 @@ const HomeScreen = () => {
       (sum, chore) => sum + (chore.effort || 1), 
       0
     );
-
-    console.log(`User ${userId} level calculation:`, {
-      totalChores: allChores.length,
-      userCompletedChores: userCompletedChores.length,
-      totalEffort,
-      completedChores: userCompletedChores.map(c => ({ id: c.id, effort: c.effort }))
-    });
 
     // Level calculation:
     // Level 1: 0-10 points
@@ -446,11 +451,17 @@ const HomeScreen = () => {
       progress = 100;
     }
 
-    console.log(`User ${userId} final level:`, { level, progress, totalEffort });
+    console.log(`👤 User ${userId} level calculation:`, { 
+      level, 
+      progress, 
+      totalEffort,
+      userCompletedChores: userCompletedChores.length,
+      time: performance.now() - start
+    });
     return { level, progress };
-  };
+  }, [allChores, filterStart, filterEnd]);
 
-  const getLevelColor = (level: number) => {
+  const getLevelColor = useCallback((level: number) => {
     switch (level) {
       case 1:
         return '#3498db'; // Blue
@@ -465,7 +476,7 @@ const HomeScreen = () => {
       default:
         return '#3498db';
     }
-  };
+  }, []);
 
   // Suppress TS error for custom navigation event
   // @ts-expect-error: 'addTask' is a custom event
@@ -486,11 +497,36 @@ const HomeScreen = () => {
 
   // Memoized user level data for rendering
   const userLevelData = useMemo(() => {
-    return users.map(user => {
+    const start = performance.now();
+    const result = users.map(user => {
       const { level, progress } = calculateUserLevel(user.id);
       return { ...user, level, progress };
     });
+    console.log('👥 User level data calculated:', { 
+      userCount: result.length, 
+      time: performance.now() - start 
+    });
+    return result;
   }, [users, allChores, selectedRange]);
+
+  // Memoized recent completed chores to prevent recalculation on every render
+  const recentCompletedChores = useMemo(() => {
+    const start = performance.now();
+    const result = allChores
+      .filter(chore => 
+        chore.status === 'completed' && 
+        chore.completed_at && 
+        new Date(chore.completed_at) >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+      )
+      .sort((a, b) => new Date(b.completed_at!).getTime() - new Date(a.completed_at!).getTime())
+      .slice(0, 5);
+    
+    console.log('📋 Recent completed chores calculated:', { 
+      count: result.length, 
+      time: performance.now() - start 
+    });
+    return result;
+  }, [allChores]);
 
   const handleHaunt = async (targetUserId: string) => {
     try {
@@ -659,13 +695,22 @@ const HomeScreen = () => {
     };
   }, [userId]);
 
+  console.log('🎨 HomeScreen render complete:', { 
+    totalTime: performance.now() - startTime 
+  });
+
   return (
-    <TouchableWithoutFeedback onPress={() => setUserPopup(null)}>
-      <View style={{ flex: 1 }}>
-        {/* Background layers */}
-        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 250, backgroundColor: colors.background.paper, zIndex: 0 }} />
-        <View style={{ position: 'absolute', top: 250, left: 0, right: 0, bottom: 0, backgroundColor: colors.primary.main, zIndex: 0 }} />
-        <SafeAreaView style={{ flex: 1, backgroundColor: 'transparent' }}>
+    <View style={{ flex: 1 }}>
+      {/* Background layers */}
+      <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 250, backgroundColor: colors.background.paper, zIndex: 0 }} />
+      <View style={{ position: 'absolute', top: 250, left: 0, right: 0, bottom: 0, backgroundColor: colors.primary.main, zIndex: 0 }} />
+      <SafeAreaView style={{ flex: 1, backgroundColor: 'transparent' }}>
+        {/* Invisible touch handler for closing popup */}
+        {userPopup && (
+          <TouchableWithoutFeedback onPress={() => setUserPopup(null)}>
+            <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 998 }} />
+          </TouchableWithoutFeedback>
+        )}
         {/* Popup message */}
         {showPopup && (
           <Animated.View style={{
@@ -709,6 +754,7 @@ const HomeScreen = () => {
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
           }
+          onScrollBeginDrag={() => setUserPopup(null)}
         >
           {/* Top section: background, ghost, kitchen sink */}
           {true && (
@@ -913,8 +959,6 @@ const HomeScreen = () => {
                       paddingHorizontal: 14,
                       borderRadius: 14,
                       backgroundColor: colors.background.paper,
-                      borderWidth: 1,
-                      borderColor: colors.primary.main,
                       minWidth: 110,
                     }}
                     onPress={() => setShowDateDropdown((v) => !v)}
@@ -1094,7 +1138,7 @@ const HomeScreen = () => {
                   Recent Completed Chores
                 </Text>
                 <TouchableOpacity
-                  onPress={() => navigation.navigate('Chores')}
+                  onPress={() => navigation.navigate('History')}
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
@@ -1111,71 +1155,71 @@ const HomeScreen = () => {
                 </TouchableOpacity>
               </View>
 
-              {allChores
-                .filter(chore => 
-                  chore.status === 'completed' && 
-                  chore.completed_at && 
-                  new Date(chore.completed_at) >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-                )
-                .sort((a, b) => new Date(b.completed_at!).getTime() - new Date(a.completed_at!).getTime())
-                .slice(0, 5)
-                .map((chore, index) => (
+              {recentCompletedChores.map((chore, index) => {
+                // Check if this chore is from the same user as the previous one
+                const isSameUserAsPrevious = index > 0 && 
+                  recentCompletedChores[index - 1].assigned_to === chore.assigned_to;
+                
+                return (
                   <View
                     key={chore.id}
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
-                      paddingVertical: 12,
+                      paddingVertical: isSameUserAsPrevious ? 6 : 12,
+                      paddingTop: isSameUserAsPrevious ? 6 : 12,
+                      paddingBottom: isSameUserAsPrevious ? 6 : 12,
                       borderBottomWidth: index < 4 ? 1 : 0,
                       borderBottomColor: colors.background.default,
                     }}
                   >
-                    <View style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 16,
-                      backgroundColor: colors.primary.light,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginRight: 12,
+                    {/* Only show avatar if it's a different user from the previous chore */}
+                    {!isSameUserAsPrevious && (
+                      <View style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 16,
+                        backgroundColor: colors.primary.light,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginRight: 12,
+                      }}>
+                        <Ionicons
+                          name={userProfiles[chore.assigned_to]?.avatar_icon as any || 'person-circle'}
+                          size={18}
+                          color={colors.primary.dark}
+                        />
+                      </View>
+                    )}
+                    
+                    {/* Add left margin when no avatar is shown to align with text above */}
+                    <View style={{ 
+                      flex: 1,
+                      marginLeft: isSameUserAsPrevious ? 44 : 0, // 32px avatar width + 12px margin
                     }}>
-                      <Ionicons
-                        name={userProfiles[chore.assigned_to]?.avatar_icon as any || 'person-circle'}
-                        size={18}
-                        color={colors.primary.dark}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
                       <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 14, color: colors.primary.dark }}>
                         {chore.title}
                       </Text>
                       <Text style={{ fontFamily: 'Outfit-Regular', fontSize: 12, color: colors.primary.main, marginTop: 2 }}>
-                        {new Date(chore.completed_at!).toLocaleDateString('en-US', { 
-                          weekday: 'short',
-                          month: 'short',
-                          day: 'numeric'
-                        })}
+                        {`${userProfiles[chore.assigned_to]?.first_name || 'Unknown'} • ${getRelativeDateLabel(chore.completed_at!)}`}
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                       <Ionicons
                         name={chore.effort === 1 ? 'leaf-outline' : chore.effort === 2 ? 'fitness-outline' : 'barbell-outline'}
                         size={16}
-                        color={colors.primary.dark}
+                        color={chore.effort === 1 ? '#27ae60' : chore.effort === 2 ? '#f1c40f' : '#e74c3c'}
                         style={{ marginRight: 4, opacity: 0.5 }}
                       />
                       <Text style={{ fontFamily: 'Outfit-Medium', fontSize: 12, color: colors.primary.dark, opacity: 0.7 }}>
-                        {chore.effort}x
+                        {chore.effort}p
                       </Text>
                     </View>
                   </View>
-                ))}
+                );
+              })}
 
-              {allChores.filter(chore => 
-                chore.status === 'completed' && 
-                chore.completed_at && 
-                new Date(chore.completed_at) >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-              ).length === 0 && (
+              {recentCompletedChores.length === 0 && (
                 <Text style={{ 
                   textAlign: 'center', 
                   color: colors.primary.main, 
@@ -1239,7 +1283,7 @@ const HomeScreen = () => {
               }}
               onPress={() => handleHaunt(userPopup.userId)}
             >
-              <Ionicons name="skull-outline" size={16} color={colors.primary.dark} style={{ marginRight: 6 }} />
+              <Ionicons name="alert-circle-outline" size={16} color={colors.primary.dark} style={{ marginRight: 6 }} />
               <Text style={{ fontFamily: 'Outfit-SemiBold', fontSize: 14, color: colors.primary.dark }}>
                 Haunt
               </Text>
@@ -1249,7 +1293,6 @@ const HomeScreen = () => {
         )}
       </SafeAreaView>
     </View>
-    </TouchableWithoutFeedback>
   );
 };
 

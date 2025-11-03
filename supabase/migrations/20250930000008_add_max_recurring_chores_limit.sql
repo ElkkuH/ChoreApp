@@ -7,3 +7,4 @@ COMMENT ON COLUMN chorespaces.max_recurring_chores_per_type IS 'Maximum number o
 -- Update existing chorespaces to have the default value
 UPDATE chorespaces SET max_recurring_chores_per_type = 3 WHERE max_recurring_chores_per_type IS NULL;
 
+

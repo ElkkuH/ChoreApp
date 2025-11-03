@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 import { useApp } from '../../context/AppContext';
 import { colors } from '../../theme';
@@ -15,128 +15,138 @@ interface UserProfile {
 }
 
 const HistoryScreen = () => {
-  const { chores, chorespaceDetails } = useApp();
-  const [userProfiles, setUserProfiles] = useState<Record<string, UserProfile>>({});
-  const [userTimezone, setUserTimezone] = useState<string>('UTC');
+  console.log('🚀 HistoryScreen render start');
+  const startTime = performance.now();
+  
+  const { chores, chorespaceDetails, userProfiles } = useApp();
+  console.log('📊 Context data loaded:', { 
+    choresCount: chores.length, 
+    userProfilesCount: Object.keys(userProfiles).length,
+    time: performance.now() - startTime 
+  });
+  
+  const deviceTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [chorespaceTimezone, setChorespaceTimezone] = useState<string>(deviceTimezone);
 
-  // Fetch user timezone
+  // Fetch chorespace timezone (non-blocking with timeout)
   useEffect(() => {
-    const fetchUserTimezone = async () => {
+    let isActive = true;
+    const fetchChorespaceTimezone = async () => {
       try {
-        const { data: profile, error } = await supabase
-          .from('profiles')
-          .select('timezone')
-          .single();
-
-        if (error) throw error;
-        
-        setUserTimezone(profile.timezone || 'UTC');
-      } catch (error) {
-        console.error('Error fetching user timezone:', error);
-        // Fallback to device timezone if database fetch fails
-        const deviceTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        setUserTimezone(deviceTimezone);
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('tz-timeout')), 2500));
+        const request = supabase.from('chorespaces').select('timezone').single();
+        const { data: chorespace }: any = await Promise.race([request, timeout]);
+        if (!isActive) return;
+        if (chorespace?.timezone) setChorespaceTimezone(chorespace.timezone);
+      } catch (_err) {
+        // Silently keep device timezone
       }
     };
 
-    fetchUserTimezone();
+    fetchChorespaceTimezone();
+    return () => { isActive = false; };
   }, []);
 
-  // Helper function to convert date to user's timezone
-  const getDateInUserTimezone = useCallback((dateString: string): string => {
+  // Helper function to convert date to chorespace timezone
+  const getDateInChorespaceTimezone = useCallback((dateString: string): string => {
     try {
+      // Convert date to chorespace timezone
       const date = new Date(dateString);
-      // Convert to user's timezone and get YYYY-MM-DD format
-      return date.toLocaleDateString('en-CA', { 
-        timeZone: userTimezone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      });
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, '0');
+      const day = String(date.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
     } catch (error) {
-      console.error('Error converting date:', error);
-      // Fallback to original date parsing
-      return new Date(dateString).toISOString().split('T')[0];
+      // Fallback to string split if Date parsing fails
+      return dateString.split('T')[0];
     }
-  }, [userTimezone]);
+  }, []);
 
-  // Update selected date when timezone changes
-  useEffect(() => {
-    const newToday = getDateInUserTimezone(new Date().toISOString());
-    setSelectedDate(newToday);
-  }, [userTimezone, getDateInUserTimezone]);
-
-  // Fetch user profiles
-  useEffect(() => {
-    const fetchUserProfiles = async () => {
-      try {
-        // Get unique user IDs from chores
-        const userIds = [...new Set(chores.map(chore => chore.assigned_to))];
-        
-        if (userIds.length === 0) return;
-
-        console.log('Fetching profiles for user IDs:', userIds);
-
-        // First get the chorespace members to get the correct user IDs
-        const { data: membersData, error: membersError } = await supabase
-          .from('chorespace_members')
-          .select('user_id, first_name, avatar_icon')
-          .in('user_id', userIds);
-
-        if (membersError) {
-          console.error('Error fetching chorespace members:', membersError);
-          throw membersError;
-        }
-
-        console.log('Fetched chorespace members:', membersData);
-
-        // Create a map of user profiles
-        const profilesMap = membersData.reduce((acc, member) => {
-          acc[member.user_id] = {
-            id: member.user_id,
-            first_name: member.first_name,
-            avatar_icon: member.avatar_icon
-          };
-          return acc;
-        }, {} as Record<string, UserProfile>);
-
-        console.log('Profiles map:', profilesMap);
-        setUserProfiles(profilesMap);
-      } catch (error) {
-        console.error('Error fetching user profiles:', error);
-      }
-    };
-
-    fetchUserProfiles();
+  // Get completed chores (memoized)
+  const completedChores = useMemo(() => {
+    const start = performance.now();
+    const result = chores.filter(chore => chore.status === 'completed');
+    console.log('✅ Completed chores filtered:', { 
+      count: result.length, 
+      time: performance.now() - start 
+    });
+    return result;
   }, [chores]);
 
-  // Get completed chores
-  const completedChores = chores.filter(chore => chore.status === 'completed');
+  // Group chores by date (YYYY-MM-DD) using chorespace timezone (memoized)
+  const groupedChores = useMemo(() => {
+    const start = performance.now();
+    
+    // Batch process all dates at once to minimize timezone conversion overhead
+    const uniqueDates = new Set(completedChores.map(chore => chore.completed_at || chore.created_at));
+    const dateKeyMap = new Map<string, string>();
+    
+    // Convert all unique dates once
+    uniqueDates.forEach(dateString => {
+      dateKeyMap.set(dateString, getDateInChorespaceTimezone(dateString));
+    });
+    
+    const result = completedChores.reduce((acc, chore) => {
+      const dateKey = dateKeyMap.get(chore.completed_at || chore.created_at)!;
+      if (!acc[dateKey]) acc[dateKey] = [] as typeof completedChores;
+      acc[dateKey].push(chore);
+      return acc;
+    }, {} as Record<string, typeof completedChores>);
+    
+    console.log('📅 Chores grouped by date:', { 
+      dateCount: Object.keys(result).length, 
+      uniqueDates: uniqueDates.size,
+      time: performance.now() - start 
+    });
+    return result;
+  }, [completedChores, getDateInChorespaceTimezone]);
 
-  // Group chores by date (YYYY-MM-DD) using user's timezone
-  const groupedChores = completedChores.reduce((acc, chore) => {
-    const dateKey = getDateInUserTimezone(chore.completed_at || chore.created_at);
-    if (!acc[dateKey]) {
-      acc[dateKey] = [];
+  // State for selected date - initialize once using chorespace timezone
+  const initialToday = useMemo(() => {
+    try {
+      return new Date().toLocaleDateString('en-CA', {
+        timeZone: chorespaceTimezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      });
+    } catch {
+      return new Date().toISOString().split('T')[0];
     }
-    acc[dateKey].push(chore);
-    return acc;
-  }, {} as Record<string, typeof completedChores>);
+  }, [chorespaceTimezone]);
+  const [selectedDate, setSelectedDate] = useState<string>(initialToday);
 
-  // Mark dates with completed chores
-  const markedDates = Object.keys(groupedChores).reduce((acc, date) => {
-    acc[date] = { marked: true, dotColor: colors.primary.main };
-    return acc;
-  }, {} as Record<string, any>);
-
-  // State for selected date - use user's timezone for today
-  const today = getDateInUserTimezone(new Date().toISOString());
-  const [selectedDate, setSelectedDate] = useState<string>(today);
-  if (selectedDate && !markedDates[selectedDate]) {
-    markedDates[selectedDate] = { selected: true, selectedColor: colors.primary.main };
-  } else if (selectedDate) {
-    markedDates[selectedDate] = { ...markedDates[selectedDate], selected: true, selectedColor: colors.primary.main };
+  // Mark dates with completed chores and selected date (memoized)
+  const markedDates = useMemo(() => {
+    const start = performance.now();
+    const result = Object.keys(groupedChores).reduce((acc, date) => {
+      acc[date] = { 
+        marked: true, 
+        dotColor: colors.primary.main,
+        // Add selected state if this is the selected date
+        ...(date === selectedDate && { 
+          selected: true, 
+          selectedColor: colors.primary.main 
+        })
+      };
+      return acc;
+    }, {} as Record<string, any>);
+    
+    // Always ensure the selected date is marked, even if no chores
+    if (selectedDate && !result[selectedDate]) {
+      result[selectedDate] = { 
+        selected: true, 
+        selectedColor: colors.primary.main 
+      };
     }
+    
+    console.log('📌 Marked dates created:', { 
+      markedCount: Object.keys(result).length, 
+      selectedDate,
+      time: performance.now() - start 
+    });
+    return result;
+  }, [groupedChores, selectedDate]);
 
   const getEffortLabel = (effort: number) => {
     switch (effort) {
@@ -164,9 +174,9 @@ const HistoryScreen = () => {
     }
   };
 
-  const renderUserAvatar = (userId: string) => {
+  // Memoized avatar component to prevent unnecessary re-renders
+  const UserAvatar = React.memo(({ userId }: { userId: string }) => {
     const profile = userProfiles[userId];
-    console.log('Rendering avatar for user:', userId, 'Profile:', profile);
     
     return (
       <View style={styles.avatarPlaceholder}>
@@ -177,55 +187,91 @@ const HistoryScreen = () => {
         />
       </View>
     );
-  };
+  });
+
+  // Memoized chore item component
+  const ChoreItem = React.memo(({ chore }: { chore: any }) => {
+    const isRoutine = !!(
+      (chore && (chore as any).recurring_chore_id) ||
+      (chore && (chore as any).recurring_id) ||
+      (chore && (chore as any).recurring_type) ||
+      (chore && (chore as any).recurrence_pattern)
+    );
+
+    return (
+      <View style={styles.choreItem}>
+        <View style={styles.choreInfo}>
+          <UserAvatar userId={chore.assigned_to} />
+          <View style={styles.choreDetails}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Text style={styles.choreTitle}>{chore.title}</Text>
+              {isRoutine && (
+                <Ionicons
+                  name="repeat"
+                  size={14}
+                  color={colors.text.secondary}
+                  style={{ marginLeft: 6, opacity: 0.7 }}
+                />
+              )}
+            </View>
+            <View style={styles.effortContainer}>
+              <Text style={styles.effortText}>{userProfiles[chore.assigned_to]?.first_name || 'Unknown'}</Text>
+            </View>
+          </View>
+        </View>
+        <View style={styles.pointsContainer}>
+          <Ionicons 
+            name={chore.effort === 1 ? 'leaf-outline' : chore.effort === 2 ? 'fitness-outline' : 'barbell-outline'} 
+            size={16} 
+            color={getEffortColor(chore.effort)} 
+            style={{ marginRight: 4, opacity: 0.5 }}
+          />
+          <Text style={styles.pointsText}>{chore.effort}p</Text>
+        </View>
+      </View>
+    );
+  });
+
+  console.log('🎨 HistoryScreen render complete:', { 
+    totalTime: performance.now() - startTime 
+  });
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>History</Text>
-      </View>
-
       <ScrollView
-        style={styles.content}
-        contentContainerStyle={{ paddingRight: 4, paddingLeft: 4, paddingTop: 4}}
+        style={styles.scrollContainer}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        <View style={styles.calendarContainer}>
-          <Calendar
-            markedDates={markedDates}
-            onDayPress={(day: DateData) => setSelectedDate(day.dateString)}
-            style={{ marginBottom: 0, borderRadius: 12, overflow: 'hidden' }}
-            theme={{
-              selectedDayBackgroundColor: colors.primary.main,
-              todayTextColor: colors.primary.main,
-              dotColor: colors.primary.main,
-              arrowColor: colors.primary.main,
-              textDayFontFamily: 'Outfit-Regular',
-              textMonthFontFamily: 'Outfit-Bold',
-              textDayHeaderFontFamily: 'Outfit-Medium',
-            }}
-          />
-        </View>
+        
+        <Calendar
+          markedDates={markedDates}
+          onDayPress={(day: DateData) => setSelectedDate(day.dateString)}
+          style={{ marginBottom: 20, borderRadius: 16, overflow: 'hidden' }}
+          firstDay={1}
+          theme={{
+            backgroundColor: colors.background.default,
+            selectedDayBackgroundColor: colors.primary.main,
+            todayTextColor: colors.primary.main,
+            dotColor: colors.primary.main,
+            arrowColor: colors.primary.main,
+            textDayFontFamily: 'Outfit-Regular',
+            textMonthFontFamily: 'Outfit-Bold',
+            textDayHeaderFontFamily: 'Outfit-Medium',
+          }}
+        />
         {groupedChores[selectedDate] && groupedChores[selectedDate].length > 0 ? (
           <View style={styles.dateGroup}>
             <Text style={styles.dateHeader}>{getRelativeDateLabel(selectedDate)}</Text>
-            {groupedChores[selectedDate].map((chore) => (
-              <View key={chore.id} style={styles.choreItem}>
-                <View style={styles.choreInfo}>
-                  {renderUserAvatar(chore.assigned_to)}
-                  <View style={styles.choreDetails}>
-                    <Text style={styles.choreTitle}>{chore.title}</Text>
-                    <View style={styles.effortContainer}>
-                      <View style={[
-                        styles.effortIndicator,
-                        { backgroundColor: getEffortColor(chore.effort) }
-                      ]} />
-                      <Text style={styles.effortText}>{getEffortLabel(chore.effort)} Effort</Text>
-                    </View>
-                  </View>
-                </View>
-                <Ionicons name="checkmark-circle" size={24} color={colors.primary.main} />
-              </View>
-            ))}
+            {groupedChores[selectedDate]
+              .sort((a, b) => {
+                const aTime = new Date(a.completed_at || a.created_at).getTime();
+                const bTime = new Date(b.completed_at || b.created_at).getTime();
+                return bTime - aTime; // Latest first
+              })
+              .map((chore) => (
+                <ChoreItem key={chore.id} chore={chore} />
+              ))}
           </View>
         ) : (
           <Text style={{ textAlign: 'center', color: '#aaa', marginTop: 40 }}>No chores for this day.</Text>
@@ -238,8 +284,14 @@ const HistoryScreen = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: 'white',
+    backgroundColor: colors.background.paper,
+  },
+  scrollContainer: {
+    flex: 1,
+  },
+  scrollContent: {
     padding: 20,
+    paddingBottom: 40,
   },
   header: {
     marginBottom: 20,
@@ -249,9 +301,6 @@ const styles = StyleSheet.create({
     fontFamily: 'Outfit-Bold',
     color: colors.primary.dark,
     marginBottom: 0,
-  },
-  content: {
-    flex: 1,
   },
   dateGroup: {
     marginBottom: 24,
@@ -266,7 +315,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#f9f9f9',
+    backgroundColor: colors.background.default,
     borderRadius: 12,
     padding: 12,
     marginBottom: 8,
@@ -301,6 +350,16 @@ const styles = StyleSheet.create({
     fontFamily: 'Outfit-Regular',
     color: colors.primary.dark,
   },
+  pointsContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pointsText: {
+    fontSize: 12,
+    fontFamily: 'Outfit-Medium',
+    color: colors.primary.dark,
+    opacity: 0.7,
+  },
   avatarPlaceholder: {
     width: 40,
     height: 40,
@@ -314,19 +373,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Outfit-Bold',
     color: colors.primary.dark,
   },
-  calendarContainer: {
-    backgroundColor: colors.background.paper,
-    borderRadius: 16,
-    padding: 12,
-    marginBottom: 20,
-    // Shadow for iOS
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    // Elevation for Android
-    elevation: 4,
-  },
 });
 
+export default HistoryScreen; 
 export default HistoryScreen; 

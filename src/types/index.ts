@@ -52,6 +52,7 @@ export interface AppContextType {
   chores: Chore[];
   userChores: Chore[];
   recurringChores: RecurringChore[];
+  userProfiles: Record<string, { id: string; first_name: string; last_name?: string; avatar_icon?: string }>;
   loading: boolean;
   avatarIcon?: string;
   signUp: (email: string, password: string, firstName: string, lastName: string) => Promise<void>;
@@ -66,7 +67,7 @@ export interface AppContextType {
   fetchChores: (spaceId: string, filterUserId?: string) => Promise<void>;
   fetchAllChores: (spaceId: string) => Promise<void>;
   fetchUserChores: (spaceId: string, userId: string) => Promise<void>;
-  fetchRecurringChores: (chorespaceId: string, userId: string) => Promise<void>;
+  fetchRecurringChores: (chorespaceId: string) => Promise<void>;
   toggleRecurringCompletion: (recurringChoreId: string, completed: boolean) => Promise<void>;
   updateProfileAvatar?: (icon: string) => Promise<void>;
   updateUserTimezone?: () => Promise<void>;

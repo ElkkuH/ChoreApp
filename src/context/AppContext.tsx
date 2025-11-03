@@ -14,6 +14,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allChores, setAllChores] = useState<Chore[]>([]);
   const [userChores, setUserChores] = useState<Chore[]>([]);
   const [recurringChores, setRecurringChores] = useState<RecurringChore[]>([]);
+  const [userProfiles, setUserProfiles] = useState<Record<string, { id: string; first_name: string; last_name?: string; avatar_icon?: string }>>({});
   const [loading, setLoading] = useState(true);
   const [avatarIcon, setAvatarIcon] = useState<string>('person-circle');
 
@@ -309,7 +310,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const fetchRecurringChores = async (chorespaceId: string, userId: string) => {
+  const fetchRecurringChores = async (chorespaceId: string) => {
     console.log('fetchRecurringChores started for chorespace:', chorespaceId);
     try {
       const { data, error } = await supabase
@@ -328,9 +329,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.log('fetchRecurringChores first item:', data[0]);
       }
       setRecurringChores(data || []);
+      
+      // Fetch user profiles asynchronously without blocking
+      fetchUserProfiles(chorespaceId).catch(error => {
+        console.error('Error fetching user profiles (non-blocking):', error);
+      });
     } catch (error) {
       console.error('Error fetching recurring chores:', error);
       setRecurringChores([]);
+    }
+  };
+
+  const fetchUserProfiles = async (chorespaceId: string) => {
+    try {
+      // Add timeout to prevent hanging
+      const timeoutPromise = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('User profiles fetch timeout')), 5000)
+      );
+      
+      const fetchPromise = supabase
+        .from('chorespace_members')
+        .select('user_id, first_name, last_name, avatar_icon')
+        .eq('chorespace_id', chorespaceId);
+
+      const { data, error } = await Promise.race([fetchPromise, timeoutPromise]) as any;
+
+      if (error) {
+        console.error('Error fetching user profiles:', error);
+        return;
+      }
+
+      const profilesMap = data.reduce((acc, member) => {
+        acc[member.user_id] = {
+          id: member.user_id,
+          first_name: member.first_name,
+          last_name: member.last_name,
+          avatar_icon: member.avatar_icon
+        };
+        return acc;
+      }, {} as Record<string, { id: string; first_name: string; last_name?: string; avatar_icon?: string }>);
+
+      setUserProfiles(profilesMap);
+    } catch (error) {
+      console.error('Error fetching user profiles:', error);
     }
   };
 
@@ -721,6 +762,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         chores: allChores,
         userChores,
         recurringChores,
+        userProfiles,
         loading,
         avatarIcon,
         signUp,

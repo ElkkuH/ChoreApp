@@ -12,3 +12,4 @@ SELECT cron.schedule(
 -- Verify the new job is scheduled
 SELECT * FROM cron.job WHERE jobname = 'create-recurring-chores-hourly';
 
+

@@ -8,7 +8,7 @@ export const colors = {
   secondary: {
     main: '#F5D5C9', // emerald
     light: '#e59f71ff', // buff
-    dark: 'rgb(35 48 104)', // sinopia
+    dark: 'rgb(35 39 54)', // sinopia
     contrast: '#0c0c0cff', // night
   },
   error: {
@@ -24,7 +24,7 @@ export const colors = {
     contrast: '#0c0c0cff', // night
   },
   success: {
-    main: '#69dc9eff', // emerald
+    main: '#32cd66', // emerald
     light: '#b6f2d6', // lighter emerald
     dark: '#1e9c5d', // darker emerald
     contrast: '#0c0c0cff', // night
